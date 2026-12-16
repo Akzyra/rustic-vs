@@ -161,7 +161,7 @@ impl Component for RssRow {
                                     .on_wheel(|e: Event<WheelEventData>| e.stop_propagation())
                                     .child(
                                         HtmlViewer::new(HtmlHandle::create(HtmlSource::Html(
-                                            fixed_html,
+                                            fixed_html.into(),
                                         )))
                                         .margin(0.0)
                                         .padding(0.0)
