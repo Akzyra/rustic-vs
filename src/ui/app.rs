@@ -1,6 +1,7 @@
-use crate::core::install::load_installs;
+use crate::core::install::{Install, load_installs};
 use crate::core::instance::{Instance, load_instances};
 use crate::core::settings::load_settings;
+use crate::core::utils::launch_game;
 use crate::ui::components::*;
 use crate::ui::get_theme;
 use crate::vs::api::{Downloads, FeedEntry, load_versions};
@@ -68,6 +69,7 @@ struct Layout;
 
 impl Component for Layout {
     fn render(&self) -> impl IntoElement {
+        let installs = use_consume::<State<Vec<Install>>>();
         let instances = use_consume::<State<Vec<Instance>>>();
         let mut selected_instance_idx = use_state(|| 0);
 
@@ -150,6 +152,34 @@ impl Component for Layout {
                             .height(Size::px(56.0))
                             .width(Size::Fill)
                             .filled()
+                            .on_press(move |_| {
+                                let instance = &instances.peek()[selected_instance_idx()];
+                                let Some(ref install_id) = instance.install_id else {
+                                    log::warn!(
+                                        "launch failed: instance `{}` install is None",
+                                        instance.id
+                                    );
+                                    return;
+                                };
+                                let installs = installs.peek();
+                                let install =
+                                    installs.iter().find(|install| install.id == *install_id);
+
+                                if let Some(install) = install {
+                                    let res: Result<u32, std::io::Error> =
+                                        launch_game(&install.path, &instance.path);
+                                    match res {
+                                        Ok(pid) => log::info!("started game process {}", pid),
+                                        Err(e) => log::error!("failed to launch: {}", e),
+                                    }
+                                } else {
+                                    log::warn!(
+                                        "launch failed: instance `{}` install `{}` not found",
+                                        instance.id,
+                                        install_id
+                                    )
+                                }
+                            })
                             .child(tid!(
                                 "play",
                                 name: instances.read()[selected_instance_idx()].name.clone()

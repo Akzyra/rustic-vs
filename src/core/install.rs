@@ -9,7 +9,7 @@ use thiserror::Error;
 
 const DIR_NAME: &str = "installs";
 const GAME_DLL: &str = "Vintagestory.dll";
-const GAME_EXE: &str = "Vintagestory.exe";
+pub const GAME_EXE: &str = "Vintagestory.exe";
 const ASSETS: &str = "assets";
 const VERSION_PREFIX: &str = "version-";
 const VERSION_SUFFIX: &str = ".txt";
