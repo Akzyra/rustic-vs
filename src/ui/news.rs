@@ -112,6 +112,7 @@ impl Component for RssRow {
                                 Button::new().flat().width(Size::flex(1.0)).child(
                                     flex_rect(Direction::Horizontal, SPACING_SM)
                                         .width(Size::fill())
+                                        .cross_align(Alignment::Center)
                                         .on_press(move |_| open.toggle())
                                         .child(
                                             SvgViewer::new(if open() {
@@ -134,6 +135,7 @@ impl Component for RssRow {
                                 Link::new(self.feed_entry.link.clone()).child(
                                     Button::new().flat().width(Size::auto()).child(
                                         flex_rect(Direction::Horizontal, SPACING_SM)
+                                            .cross_align(Alignment::Center)
                                             .child(short_date)
                                             .child(
                                                 SvgViewer::new(lucide::external_link())

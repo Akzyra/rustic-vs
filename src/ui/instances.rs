@@ -4,6 +4,7 @@ use crate::ui::components::*;
 use freya::i18n::tid;
 use freya::icons::lucide;
 use freya::prelude::*;
+use freya::router::RouterContext;
 
 #[derive(PartialEq)]
 pub struct Instances;
@@ -11,6 +12,7 @@ pub struct Instances;
 impl Component for Instances {
     fn render(&self) -> impl IntoElement {
         let instances = use_consume::<State<Vec<Instance>>>();
+        let mut selected_instance_idx = use_consume::<State<usize>>();
         let mut show_add = use_state(|| false);
 
         flex_rect(Direction::Vertical, SPACING_MD)
@@ -40,7 +42,7 @@ impl Component for Instances {
                         Size::flex(1.3),
                         Size::flex(1.0),
                         Size::px(110.0),
-                        Size::px(90.0),
+                        Size::px(110.0),
                     ])
                     .child(
                         TableRow::new()
@@ -71,6 +73,10 @@ impl Component for Instances {
                         ScrollView::new().children(instances.read().iter().enumerate().map(
                             |(i, instance)| {
                                 let instance_path = instance.path.clone();
+                                let edit_target = super::app::Route::InstanceEdit {
+                                    instance_id: instance.id.clone(),
+                                };
+
                                 TableRow::new()
                                     .key(i)
                                     .child(cell_fix(Alignment::Center).child(instance.name.clone()))
@@ -95,6 +101,15 @@ impl Component for Instances {
                                                         if let Err(e) = open::that(&instance_path) {
                                                             log::error!("failed open path: {}", e)
                                                         };
+                                                    }),
+                                            )
+                                            .child(
+                                                icon_button(Size::px(16.0), lucide::bolt())
+                                                    .flat()
+                                                    .on_press(move |_| {
+                                                        selected_instance_idx.set(i);
+                                                        let _ = RouterContext::get()
+                                                            .push(edit_target.clone());
                                                     }),
                                             )
                                             .child("todo"),

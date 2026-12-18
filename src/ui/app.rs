@@ -71,7 +71,7 @@ impl Component for Layout {
     fn render(&self) -> impl IntoElement {
         let installs = use_consume::<State<Vec<Install>>>();
         let instances = use_consume::<State<Vec<Instance>>>();
-        let mut selected_instance_idx = use_state(|| 0);
+        let mut selected_instance_idx = use_provide_context(|| State::create(0));
 
         rect()
             .theme_color()
