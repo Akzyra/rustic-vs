@@ -3,6 +3,10 @@ Rustic
 [![license](https://img.shields.io/github/license/akzyra/rustic-vs?style=for-the-badge)](LICENSE)
 ===========
 
+> **AI usage:** I use AI since it is a helpful tool, **but this project is not vibe-coded or slop!**  
+> I mostly ask AI for the best practice or solutions for rust annoyances.  
+> Commits prefixed with the robot emoji 🤖 are written in larger parts with AI: mostly for refactoring, fixes, tests, etc.
+
 ~~Basic instance and mod manager for Vintage Story.~~   
 Just a basic, barely functional mockup for now.
 
@@ -16,7 +20,7 @@ Redoing everything with [freya](https://crates.io/crates/freya)...
 
 ## Features
 
-- RSS Feed
+- RSS Feed - *preview needs to be properly implemented, titles only* (had to many issues with images, embed, ...)
 - Download and manage VS versions
 - _TODO: Manage multiple instances, each standalone with its mods and configs_
 - _TODO: Download and update from the official ModDB_
