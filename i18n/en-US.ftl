@@ -24,6 +24,7 @@ size = Size
 
 # page: news
 news_header = Vintage Story RSS Newsfeed
+news_error = Could not load the news feed: {$error}
 
 ## installs
 install_id = Install ID

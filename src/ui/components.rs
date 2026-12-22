@@ -13,12 +13,7 @@ pub fn main_rect(header: String) -> Rect {
         .vertical()
         .padding(SPACING_SM)
         .spacing(SPACING_MD)
-        .child(
-            label()
-                .font_weight(FontWeight::BOLD)
-                .font_size(20.0)
-                .text(header),
-        )
+        .child(label().font_weight(FontWeight::BOLD).title().text(header))
 }
 
 pub fn flex_rect(direction: Direction, spacing: f32) -> Rect {
@@ -96,12 +91,7 @@ pub fn sidebar_link(
                                 .width(Size::px(24.0))
                                 .height(Size::px(24.0)),
                         )
-                        .child(
-                            label()
-                                .text(title)
-                                .font_weight(FontWeight::BOLD)
-                                .font_size(18.0),
-                        ),
+                        .child(label().text(title).font_weight(FontWeight::BOLD).subtitle()),
                 ),
             ),
         ),
@@ -119,6 +109,6 @@ pub fn install_widget(install: &Install) -> Rect {
             install
                 .game_version
                 .as_ref()
-                .map(|gv| label().font_size(12).text(format!("[{}]", gv))),
+                .map(|gv| label().caption().text(format!("[{}]", gv))),
         )
 }

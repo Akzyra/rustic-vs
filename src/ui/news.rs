@@ -1,30 +1,55 @@
 use crate::ui::components::*;
 use crate::vs::api::{FeedEntry, load_news_feed};
-use freya::html::{HtmlHandle, HtmlSource, HtmlViewer};
 use freya::i18n::tid;
 use freya::icons::lucide;
 use freya::prelude::*;
+use std::rc::Rc;
 use std::time::Duration;
+
+#[derive(Default)]
+pub enum NewsFeed {
+    #[default]
+    NotLoaded,
+    Loading,
+    Loaded(Vec<Rc<FeedEntry>>),
+    Failed(String),
+}
+
+impl NewsFeed {
+    fn is_cached(&self) -> bool {
+        matches!(self, Self::Loaded(_) | Self::Failed(_))
+    }
+}
 
 #[derive(PartialEq)]
 pub struct News;
 
 impl Component for News {
     fn render(&self) -> impl IntoElement {
-        let mut feed = use_consume::<State<Vec<FeedEntry>>>();
+        let mut feed = use_consume::<State<NewsFeed>>();
         let mut future = use_future(move || async move {
-            if feed.peek().is_empty() {
-                match load_news_feed().await {
-                    Ok(entries) => {
-                        feed.set(entries);
-                    }
-                    Err(e) => {
-                        log::error!("failed to load news feed: {}", e);
-                    }
+            if feed.peek().is_cached() {
+                return;
+            }
+            feed.set(NewsFeed::Loading);
+            match load_news_feed().await {
+                Ok(entries) => {
+                    feed.set(NewsFeed::Loaded(entries.into_iter().map(Rc::new).collect()))
+                }
+                Err(e) => {
+                    log::error!("failed to load news feed: {}", e);
+                    feed.set(NewsFeed::Failed(e.to_string()));
                 }
             }
         });
-        let loading = feed.read().is_empty();
+
+        let on_refresh = move |_: Event<PressEventData>| {
+            feed.set(NewsFeed::NotLoaded);
+            future.start();
+        };
+
+        let loading = !feed.read().is_cached();
+
         flex_rect(Direction::Vertical, SPACING_MD)
             .theme_background()
             .padding(SPACING_SM)
@@ -33,16 +58,11 @@ impl Component for News {
                     .child(
                         label()
                             .font_weight(FontWeight::BOLD)
-                            .font_size(20.0)
+                            .title()
                             .text(tid!("news_header")),
                     )
                     .child(rect().width(Size::flex(1.0)))
-                    .child(
-                        icon_button(Size::px(21.0), lucide::rotate_cw()).on_press(move |_| {
-                            feed.set(Vec::new());
-                            future.start();
-                        }),
-                    ),
+                    .child(icon_button(Size::px(21.0), lucide::rotate_cw()).on_press(on_refresh)),
             )
             .child(
                 Skeleton::new(loading)
@@ -50,47 +70,42 @@ impl Component for News {
                     .animation(SkeletonAnimation::Shimmer)
                     .duration(Duration::from_secs(2))
                     // needs maybe_child since expect() would fail on None
-                    .maybe_child((!loading).then(|| {
-                        ScrollView::new()
-                            .expanded()
-                            .spacing(SPACING_MD)
-                            .auto_hide_scrollbars(false)
-                            .scroll_with_arrows(false)
-                            .drag_scrolling(false)
-                            .children(feed.read().iter().map(|feed_entry: &FeedEntry| RssRow {
-                                feed_entry: feed_entry.clone(),
-                            }))
-                    })),
+                    .maybe_child(match &*feed.read() {
+                        NewsFeed::Loaded(entries) => Some(
+                            ScrollView::new()
+                                .expanded()
+                                .spacing(SPACING_MD)
+                                .auto_hide_scrollbars(false)
+                                .scroll_with_arrows(false)
+                                .drag_scrolling(false)
+                                .children(entries.iter().map(|entry| RssRow::new(entry.clone())))
+                                .into_element(),
+                        ),
+                        NewsFeed::Failed(error) => Some(
+                            label()
+                                .text(tid!("news_error", error: error.clone()))
+                                .into_element(),
+                        ),
+                        NewsFeed::NotLoaded | NewsFeed::Loading => None,
+                    }),
             )
     }
 }
+
 #[derive(PartialEq)]
 struct RssRow {
-    feed_entry: FeedEntry,
+    feed_entry: Rc<FeedEntry>,
+}
+
+impl RssRow {
+    fn new(feed_entry: Rc<FeedEntry>) -> Self {
+        Self { feed_entry }
+    }
 }
 
 impl Component for RssRow {
     fn render(&self) -> impl IntoElement {
-        let mut open = use_state(|| false);
         let short_date = format!("{}", self.feed_entry.date.format("%Y-%m-%d"));
-
-        // since the HtmlViewer does not resize dynamically we force a known size
-        // then handle overflow/scrolling inside HTML
-        // TODO: dark mode?
-        let fixed_size = 400.0;
-        let fixed_html = format!(
-            r#"
-            <body style="box-sizing: border-box; height:{}px; margin: 0px; padding: 0px;
-              overflow-y: scroll; scrollbar-width: thin;
-            ">
-            <div style="padding: 0px 15px; background: #f6e8c9; border: 1px solid #000; border-radius: 10px;">
-              {}
-            </div>
-            </body>
-            "#,
-            fixed_size - 2.0, // borders...
-            self.feed_entry.description
-        );
 
         Card::new()
             .outline()
@@ -113,16 +128,15 @@ impl Component for RssRow {
                                     flex_rect(Direction::Horizontal, SPACING_SM)
                                         .width(Size::fill())
                                         .cross_align(Alignment::Center)
-                                        .on_press(move |_| open.toggle())
-                                        .child(
-                                            SvgViewer::new(if open() {
-                                                lucide::chevron_down()
-                                            } else {
-                                                lucide::chevron_up()
-                                            })
-                                            .width(Size::px(24.0))
-                                            .height(Size::px(24.0)),
-                                        )
+                                        // .child(
+                                        //     SvgViewer::new(if is_open {
+                                        //         lucide::chevron_down()
+                                        //     } else {
+                                        //         lucide::chevron_up()
+                                        //     })
+                                        //     .width(Size::px(24.0))
+                                        //     .height(Size::px(24.0)),
+                                        // )
                                         .child(
                                             label()
                                                 .text(self.feed_entry.title.clone())
@@ -146,32 +160,8 @@ impl Component for RssRow {
                                 ),
                             ),
                         // header end
-                    )
-                    .maybe_child(open.read().then(|| {
-                        // gutter spacing so mouse can still scroll at sides
-                        rect()
-                            .content(Content::Flex)
-                            .width(Size::fill())
-                            .margin(Gaps::new(0.0, 10.0, 10.0, 10.0))
-                            .child(
-                                // stop scrolls to let HTML handle them
-                                rect()
-                                    .content(Content::Flex)
-                                    .width(Size::fill())
-                                    .margin(0.0)
-                                    .padding(0.0)
-                                    .on_wheel(|e: Event<WheelEventData>| e.stop_propagation())
-                                    .child(
-                                        HtmlViewer::new(HtmlHandle::create(HtmlSource::Html(
-                                            fixed_html.into(),
-                                        )))
-                                        .margin(0.0)
-                                        .padding(0.0)
-                                        .width(Size::flex(1.0))
-                                        .height(Size::px(fixed_size)),
-                                    ),
-                            )
-                    })),
+                    ),
+                // TODO: re-implement nice feed render...
             )
     }
 }

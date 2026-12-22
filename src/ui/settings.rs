@@ -26,7 +26,7 @@ impl Component for Settings {
                     .child(
                         label()
                             .font_weight(FontWeight::BOLD)
-                            .font_size(20.0)
+                            .title()
                             .text(tid!("settings_header")),
                     )
                     .child(rect().width(Size::flex(1.0)))
@@ -42,17 +42,16 @@ impl Component for Settings {
                             .width(Size::flex(1.0))
                             .selected_item(current_name)
                             .children(THEMES.iter().map(|t| {
-                                let ft = get_theme(&t.clone());
-                                let name = ft.name;
+                                let name = get_theme(t).name;
+                                let on_select_theme = move |_: Event<PressEventData>| {
+                                    theme.set(get_theme(t));
+                                    settings.write().theme = t.clone();
+                                    settings.peek().save();
+                                };
 
                                 MenuItem::new()
                                     .selected(name == current_name)
-                                    .on_press(move |_| {
-                                        let t = t.clone();
-                                        theme.set(get_theme(&t));
-                                        settings.write().theme = t;
-                                        settings.read().save();
-                                    })
+                                    .on_press(on_select_theme)
                                     .child(name)
                             })),
                     )),

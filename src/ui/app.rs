@@ -4,7 +4,8 @@ use crate::core::settings::load_settings;
 use crate::core::utils::launch_game;
 use crate::ui::components::*;
 use crate::ui::get_theme;
-use crate::vs::api::{Downloads, FeedEntry, load_versions};
+use crate::ui::news::NewsFeed;
+use crate::vs::api::{Downloads, load_versions};
 use freya::i18n::*;
 use freya::icons::lucide;
 use freya::prelude::*;
@@ -25,7 +26,7 @@ pub fn app() -> impl IntoElement {
     use_provide_context(|| State::create(settings));
     use_provide_context(|| State::create(load_installs(&cwd)));
     use_provide_context(|| State::create(load_instances(&cwd)));
-    use_provide_context(|| State::create(Vec::<FeedEntry>::new()));
+    use_provide_context(|| State::create(NewsFeed::default()));
 
     let mut version_downloads = use_provide_context(|| State::create(Downloads::default()));
     use_future(move || async move {
@@ -73,6 +74,37 @@ impl Component for Layout {
         let instances = use_consume::<State<Vec<Instance>>>();
         let mut selected_instance_idx = use_provide_context(|| State::create(0));
 
+        let on_launch = move |_: Event<PressEventData>| {
+            let instances = instances.peek();
+            let Some(instance) = instances.get(*selected_instance_idx.peek()) else {
+                log::warn!("launch failed: no instance selected");
+                return;
+            };
+            let Some(ref install_id) = instance.install_id else {
+                log::warn!("launch failed: instance `{}` install is None", instance.id);
+                return;
+            };
+            let installs = installs.peek();
+            let install = installs.iter().find(|install| install.id == *install_id);
+
+            if let Some(install) = install {
+                let res: Result<u32, std::io::Error> = launch_game(&install.path, &instance.path);
+                match res {
+                    Ok(pid) => log::info!("started game process {}", pid),
+                    Err(e) => log::error!("failed to launch: {}", e),
+                }
+            } else {
+                log::warn!(
+                    "launch failed: instance `{}` install `{}` not found",
+                    instance.id,
+                    install_id
+                )
+            }
+        };
+
+        // index can be out of range when there are no instances or the selected one was removed
+        let selected_instance = instances.read().get(selected_instance_idx()).cloned();
+
         rect()
             .theme_color()
             .theme_background()
@@ -117,73 +149,55 @@ impl Component for Layout {
                         Select::new()
                             .width(Size::flex(1.0))
                             // TODO: custom element for instance in menu and selected
-                            .selected_item(instances.read()[selected_instance_idx()].name.clone())
+                            .selected_item(
+                                selected_instance
+                                    .as_ref()
+                                    .map_or_else(|| "—".to_string(), |inst| inst.name.clone()),
+                            )
                             .children(instances.read().iter().enumerate().map(|(i, inst)| {
-                                MenuItem::new()
-                                    .selected(selected_instance_idx() == i)
-                                    .on_press(move |_| {
-                                        selected_instance_idx.set(i);
+                                let on_select_instance = move |_: Event<PressEventData>| {
+                                    selected_instance_idx.set(i);
 
-                                        // update edit view if active
-                                        let rc = RouterContext::get();
-                                        if let Route::InstanceEdit { instance_id: _ } = rc.current()
-                                        {
-                                            let _ = rc.push(Route::InstanceEdit {
-                                                instance_id: instances.read()
-                                                    [selected_instance_idx()]
-                                                .id
-                                                .clone(),
-                                            });
-                                        };
-                                    })
+                                    // update edit view if active
+                                    let rc = RouterContext::get();
+                                    if let Route::InstanceEdit { instance_id: _ } = rc.current()
+                                        && let Some(inst) = instances.peek().get(i)
+                                    {
+                                        let _ = rc.push(Route::InstanceEdit {
+                                            instance_id: inst.id.clone(),
+                                        });
+                                    };
+                                };
+
+                                MenuItem::new()
+                                    .key(&inst.id)
+                                    .selected(selected_instance_idx() == i)
+                                    .on_press(on_select_instance)
                                     .child(inst.name.clone())
                             })),
                     )
-                    .child(sidebar_link(
-                        Route::InstanceEdit {
-                            instance_id: instances.read()[selected_instance_idx()].id.clone(),
-                        },
-                        lucide::bolt(),
-                        tid!("menu_instance_edit"),
-                        tid!("menu_instance_edit_tt"),
-                    ))
+                    .maybe_child(selected_instance.as_ref().map(|inst| {
+                        sidebar_link(
+                            Route::InstanceEdit {
+                                instance_id: inst.id.clone(),
+                            },
+                            lucide::bolt(),
+                            tid!("menu_instance_edit"),
+                            tid!("menu_instance_edit_tt"),
+                        )
+                    }))
                     .child(
                         Button::new()
                             .height(Size::px(56.0))
                             .width(Size::Fill)
                             .filled()
-                            .on_press(move |_| {
-                                let instance = &instances.peek()[selected_instance_idx()];
-                                let Some(ref install_id) = instance.install_id else {
-                                    log::warn!(
-                                        "launch failed: instance `{}` install is None",
-                                        instance.id
-                                    );
-                                    return;
-                                };
-                                let installs = installs.peek();
-                                let install =
-                                    installs.iter().find(|install| install.id == *install_id);
-
-                                if let Some(install) = install {
-                                    let res: Result<u32, std::io::Error> =
-                                        launch_game(&install.path, &instance.path);
-                                    match res {
-                                        Ok(pid) => log::info!("started game process {}", pid),
-                                        Err(e) => log::error!("failed to launch: {}", e),
-                                    }
-                                } else {
-                                    log::warn!(
-                                        "launch failed: instance `{}` install `{}` not found",
-                                        instance.id,
-                                        install_id
-                                    )
-                                }
-                            })
-                            .child(tid!(
-                                "play",
-                                name: instances.read()[selected_instance_idx()].name.clone()
-                            )),
+                            .enabled(selected_instance.is_some())
+                            .on_press(on_launch)
+                            .child(if let Some(selected_instance) = selected_instance {
+                                tid!("play", name: selected_instance.name)
+                            } else {
+                                tid!("no_instance_selected")
+                            }),
                     ),
             )
             .child(

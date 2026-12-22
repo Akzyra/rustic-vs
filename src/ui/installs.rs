@@ -21,6 +21,15 @@ impl Component for Installs {
         let mut show_delete = use_state(|| false);
         let mut delete_install = use_state(|| None::<Install>);
 
+        let on_reload = move |_: Event<PressEventData>| {
+            let mut installs = installs.write();
+            installs.clear();
+
+            let cwd = std::env::current_dir().expect("CWD must exist");
+            *installs = load_installs(&cwd);
+        };
+        let on_add = move |_: Event<PressEventData>| show_add.set(true);
+
         flex_rect(Direction::Vertical, SPACING_MD)
             .theme_background()
             .padding(SPACING_SM)
@@ -32,24 +41,12 @@ impl Component for Installs {
                     .child(
                         label()
                             .font_weight(FontWeight::BOLD)
-                            .font_size(20.0)
+                            .title()
                             .text(tid!("installs_header")),
                     )
                     .child(rect().width(Size::flex(1.0)))
-                    .child(
-                        icon_button(Size::px(21.0), lucide::rotate_cw()).on_press(move |_| {
-                            let mut installs = installs.write();
-                            installs.clear();
-
-                            let cwd = std::env::current_dir().expect("CWD must exist");
-                            *installs = load_installs(&cwd);
-                        }),
-                    )
-                    .child(
-                        Button::new()
-                            .on_press(move |_| show_add.set(true))
-                            .child(tid!("add_install")),
-                    ),
+                    .child(icon_button(Size::px(21.0), lucide::rotate_cw()).on_press(on_reload))
+                    .child(Button::new().on_press(on_add).child(tid!("add_install"))),
             )
             .child(
                 Table::new()
@@ -85,50 +82,57 @@ impl Component for Installs {
                             )),
                     )
                     .child(
-                        ScrollView::new().children(installs.read().iter().enumerate().map(
-                            |(i, install)| {
-                                let install = install.clone();
+                        ScrollView::new().children(installs.read().iter().map(|install| {
+                            let on_open_folder = {
                                 let install_path = install.path.clone();
-                                TableRow::new()
-                                    .key(i)
-                                    .child(cell_fix(Alignment::Center).child(install.id.clone()))
-                                    .child(
-                                        cell_fix(Alignment::Center).child(
-                                            install
-                                                .game_version
-                                                .clone()
-                                                .unwrap_or_else(|| "—".to_string()),
-                                        ),
-                                    )
-                                    .child(cell_fix(Alignment::Center).child(
+                                move |_: Event<PressEventData>| {
+                                    if let Err(e) = open::that(&install_path) {
+                                        log::error!("failed open path: {}", e)
+                                    };
+                                }
+                            };
+                            let on_delete_open = {
+                                let install = install.clone();
+                                move |_: Event<PressEventData>| {
+                                    delete_install.set(Some(install.clone()));
+                                    show_delete.set(true);
+                                }
+                            };
+
+                            TableRow::new()
+                                .key(&install.id)
+                                .child(cell_fix(Alignment::Center).child(install.id.clone()))
+                                .child(
+                                    cell_fix(Alignment::Center).child(
+                                        install
+                                            .game_version
+                                            .clone()
+                                            .unwrap_or_else(|| "—".to_string()),
+                                    ),
+                                )
+                                .child(
+                                    cell_fix(Alignment::Center).child(
                                         install.size.clone().unwrap_or_else(|| "—".to_string()),
-                                    ))
-                                    .child(
-                                        cell_fix(Alignment::Center)
-                                            .spacing(SPACING_XS)
-                                            .child(
-                                                icon_button(Size::px(16.0), lucide::folder_open())
-                                                    .flat()
-                                                    .on_press(move |_| {
-                                                        if let Err(e) = open::that(&install_path) {
-                                                            log::error!("failed open path: {}", e)
-                                                        };
-                                                    }),
-                                            )
-                                            .child(
-                                                icon_button(Size::px(16.0), lucide::trash())
-                                                    .flat()
-                                                    .color(Color::WHITE)
-                                                    .background(Color::from_rgb(153, 15, 15))
-                                                    .hover_background(Color::from_rgb(222, 2, 2))
-                                                    .on_press(move |_| {
-                                                        delete_install.set(Some(install.clone()));
-                                                        show_delete.set(true);
-                                                    }),
-                                            ),
-                                    )
-                            },
-                        )),
+                                    ),
+                                )
+                                .child(
+                                    cell_fix(Alignment::Center)
+                                        .spacing(SPACING_XS)
+                                        .child(
+                                            icon_button(Size::px(16.0), lucide::folder_open())
+                                                .flat()
+                                                .on_press(on_open_folder),
+                                        )
+                                        .child(
+                                            icon_button(Size::px(16.0), lucide::trash())
+                                                .flat()
+                                                .color(Color::WHITE)
+                                                .background(Color::from_rgb(153, 15, 15))
+                                                .hover_background(Color::from_rgb(222, 2, 2))
+                                                .on_press(on_delete_open),
+                                        ),
+                                )
+                        })),
                     ),
             )
             .child(AddInstallPopup { show: show_add })
@@ -327,8 +331,17 @@ impl Component for AddInstallPopup {
                 );
             })
             .into();
+        let on_select_latest =
+            move |_: Event<PressEventData>| selected_version.set(LATEST.to_string());
+        let on_toggle_unstable = move |_: ()| unstable.toggle();
+        let on_download_press = move |_: Event<PressEventData>| {
+            let id = id.peek().clone();
+            let version = selected_version.peek().clone();
+            on_download.call((id, version));
+        };
 
         let label_width = Size::px(100.0);
+
         Popup::new()
             .width(Size::px(500.0))
             //.on_close_request(on_close.clone())
@@ -362,13 +375,11 @@ impl Component for AddInstallPopup {
                                         .child(tool_tipped(
                                             tid!("add_install_select_latest"),
                                             icon_button(Size::px(24.0), lucide::sparkles())
-                                                .on_press(move |_| {
-                                                    selected_version.set(LATEST.to_string())
-                                                }),
+                                                .on_press(on_select_latest),
                                         ))
                                         .child(
                                             Tile::new()
-                                                .on_select(move |_| unstable.toggle())
+                                                .on_select(on_toggle_unstable)
                                                 .child(Checkbox::new().selected(*unstable.read()))
                                                 .child(tid!("add_install_show_unstable")),
                                         ),
@@ -405,11 +416,7 @@ impl Component for AddInstallPopup {
                                 .child(
                                     Button::new()
                                         .filled()
-                                        .on_press(move |_| {
-                                            let id = id.peek().clone();
-                                            let version = selected_version.peek().clone();
-                                            on_download.call((id, version));
-                                        })
+                                        .on_press(on_download_press)
                                         .child(tid!("download")),
                                 ),
                             AddInstallState::Downloading(_) => PopupButtons::new().child(
@@ -448,6 +455,11 @@ fn select_downloads(mut selected_version: State<String>, versions: Vec<String>) 
                 .show_scrollbar(false)
                 .children(versions.iter().map(|version| {
                     let version = version.clone();
+                    let on_select_version = {
+                        let version = version.clone();
+                        move |_: Event<PressEventData>| selected_version.set(version.clone())
+                    };
+
                     // prevent MenuItem under Scrollbar
                     rect().margin(Gaps::new(0.0, 6.0, 0.0, 0.0)).child(
                         MenuItem::new()
@@ -456,9 +468,7 @@ fn select_downloads(mut selected_version: State<String>, versions: Vec<String>) 
                             .padding(Gaps::new_symmetric(4.0, 6.0))
                             .child(version.clone())
                             .selected(version.eq(&selected_version.read().to_string()))
-                            .on_press(move |_| {
-                                selected_version.set(version.clone());
-                            }),
+                            .on_press(on_select_version),
                     )
                 })),
         )
@@ -506,14 +516,17 @@ impl Component for DeleteInstallPopup {
             );
         })
         .into();
+        let on_close_request = move |_| {
+            if !deleting() {
+                show.set(false)
+            }
+        };
+        let on_cancel = move |_: Event<PressEventData>| show.set(false);
+        let on_delete_start = move |_: Event<PressEventData>| on_delete.call(());
 
         Popup::new()
             .width(Size::px(500.0))
-            .on_close_request(move |_| {
-                if !deleting() {
-                    show.set(false)
-                }
-            })
+            .on_close_request(on_close_request)
             .maybe(show(), |popup| {
                 // lifetimes...
                 let install = self.delete_install.peek();
@@ -552,18 +565,14 @@ impl Component for DeleteInstallPopup {
                     )
                     .maybe_child((!deleting()).then(|| {
                         PopupButtons::new()
-                            .child(
-                                Button::new()
-                                    .child(tid!("cancel"))
-                                    .on_press(move |_| show.set(false)),
-                            )
+                            .child(Button::new().child(tid!("cancel")).on_press(on_cancel))
                             .child(
                                 Button::new()
                                     .child(tid!("delete"))
                                     .color(Color::WHITE)
                                     .background(Color::from_rgb(153, 15, 15))
                                     .hover_background(Color::from_rgb(222, 2, 2))
-                                    .on_press(move |_| on_delete.call(())),
+                                    .on_press(on_delete_start),
                             )
                     }))
             })

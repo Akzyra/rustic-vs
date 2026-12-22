@@ -112,7 +112,7 @@ async fn get_downloads(
     Ok(from_str(&content)?)
 }
 
-#[derive(PartialEq, Clone)]
+#[derive(PartialEq, Eq, Clone)]
 pub struct FeedEntry {
     pub title: String,
     pub description: String,
@@ -123,7 +123,7 @@ pub struct FeedEntry {
 impl FeedEntry {
     fn from_rss(item: rss::Item) -> Option<FeedEntry> {
         let title = item.title?;
-        let description = item.description?.replace("=\"//", "=\"https://");
+        // let description = item.description?.replace("=\"//", "=\"https://");
         let link = item.link?;
         let date = DateTime::parse_from_rfc2822(&item.pub_date?)
             .map(|dt| dt.with_timezone(&Local))
@@ -131,7 +131,7 @@ impl FeedEntry {
 
         Some(FeedEntry {
             title,
-            description,
+            description: "".to_string(),
             date,
             link,
         })

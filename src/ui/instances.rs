@@ -15,6 +15,8 @@ impl Component for Instances {
         let mut selected_instance_idx = use_consume::<State<usize>>();
         let mut show_add = use_state(|| false);
 
+        let on_add = move |_: Event<PressEventData>| show_add.set(true);
+
         flex_rect(Direction::Vertical, SPACING_MD)
             .theme_background()
             .padding(SPACING_SM)
@@ -26,15 +28,11 @@ impl Component for Instances {
                     .child(
                         label()
                             .font_weight(FontWeight::BOLD)
-                            .font_size(20.0)
+                            .title()
                             .text(tid!("instances_header")),
                     )
                     .child(rect().width(Size::flex(1.0)))
-                    .child(
-                        Button::new()
-                            .on_press(move |_| show_add.set(true))
-                            .child(tid!("add_instance")),
-                    ),
+                    .child(Button::new().on_press(on_add).child(tid!("add_instance"))),
             )
             .child(
                 Table::new()
@@ -72,13 +70,26 @@ impl Component for Instances {
                     .child(
                         ScrollView::new().children(instances.read().iter().enumerate().map(
                             |(i, instance)| {
-                                let instance_path = instance.path.clone();
-                                let edit_target = super::app::Route::InstanceEdit {
-                                    instance_id: instance.id.clone(),
+                                let on_open_folder = {
+                                    let instance_path = instance.path.clone();
+                                    move |_: Event<PressEventData>| {
+                                        if let Err(e) = open::that(&instance_path) {
+                                            log::error!("failed open path: {}", e)
+                                        };
+                                    }
+                                };
+                                let on_manage = {
+                                    let edit_target = super::app::Route::InstanceEdit {
+                                        instance_id: instance.id.clone(),
+                                    };
+                                    move |_: Event<PressEventData>| {
+                                        selected_instance_idx.set(i);
+                                        let _ = RouterContext::get().push(edit_target.clone());
+                                    }
                                 };
 
                                 TableRow::new()
-                                    .key(i)
+                                    .key(&instance.id)
                                     .child(cell_fix(Alignment::Center).child(instance.name.clone()))
                                     .child(
                                         cell_fix(Alignment::Center).child(
@@ -97,20 +108,12 @@ impl Component for Instances {
                                             .child(
                                                 icon_button(Size::px(16.0), lucide::folder_open())
                                                     .flat()
-                                                    .on_press(move |_| {
-                                                        if let Err(e) = open::that(&instance_path) {
-                                                            log::error!("failed open path: {}", e)
-                                                        };
-                                                    }),
+                                                    .on_press(on_open_folder),
                                             )
                                             .child(
                                                 icon_button(Size::px(16.0), lucide::bolt())
                                                     .flat()
-                                                    .on_press(move |_| {
-                                                        selected_instance_idx.set(i);
-                                                        let _ = RouterContext::get()
-                                                            .push(edit_target.clone());
-                                                    }),
+                                                    .on_press(on_manage),
                                             )
                                             .child("todo"),
                                     )
@@ -179,8 +182,21 @@ impl Component for AddInstancePopup {
                 selected_install_idx.set(None);
             })
             .into();
+        let on_clear_install = move |_: Event<PressEventData>| selected_install_idx.set(None);
+        let on_cancel = {
+            let on_close = on_close.clone();
+            move |_: Event<PressEventData>| on_close.call(())
+        };
+        let on_create = move |_: Event<PressEventData>| {
+            let current_name = name.peek().clone();
+            let install_id = selected_install_idx
+                .peek()
+                .and_then(|i| installs.peek().get(i).map(|install| install.id.clone()));
+            on_submit.call((current_name, install_id));
+        };
 
         let label_width = Size::px(100.0);
+
         Popup::new()
             .width(Size::px(450.0))
             .on_close_request(on_close.clone())
@@ -226,16 +242,19 @@ impl Component for AddInstancePopup {
                                                     .children(
                                                         installs.read().iter().enumerate().map(
                                                             |(i, install)| {
+                                                                let on_select_install =
+                                                                    move |_: Event<PressEventData>| {
+                                                                        selected_install_idx
+                                                                            .set(Some(i))
+                                                                    };
+
                                                                 MenuItem::new()
-                                                                    .key(i)
+                                                                    .key(&install.id)
                                                                     .selected(
                                                                         selected_install_idx()
                                                                             == Some(i),
                                                                     )
-                                                                    .on_press(move |_| {
-                                                                        selected_install_idx
-                                                                            .set(Some(i));
-                                                                    })
+                                                                    .on_press(on_select_install)
                                                                     .child(install_widget(install))
                                                             },
                                                         ),
@@ -244,7 +263,7 @@ impl Component for AddInstancePopup {
                                         )
                                         .child(
                                             icon_button(Size::px(24.0), lucide::x())
-                                                .on_press(move |_| selected_install_idx.set(None)),
+                                                .on_press(on_clear_install),
                                         ),
                                 )),
                         ),
@@ -253,23 +272,13 @@ impl Component for AddInstancePopup {
                         PopupButtons::new()
                             .child(
                                 Button::new()
-                                    .on_press(move |_| on_close.call(()))
+                                    .on_press(on_cancel)
                                     .child(tid!("cancel")),
                             )
                             .child(
                                 Button::new()
                                     .filled()
-                                    .on_press(move |_| {
-                                        let current_name = name.peek().clone();
-                                        let install_id =
-                                            selected_install_idx.read().map_or(None, |i| {
-                                                installs
-                                                    .peek()
-                                                    .get(i)
-                                                    .map(|install| install.id.clone())
-                                            });
-                                        on_submit.call((current_name, install_id));
-                                    })
+                                    .on_press(on_create)
                                     .child(tid!("create")),
                             ),
                     )
