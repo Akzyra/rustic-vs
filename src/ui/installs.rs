@@ -102,19 +102,8 @@ impl Component for Installs {
                             TableRow::new()
                                 .key(&install.id)
                                 .child(cell_fix(Alignment::Center).child(install.id.clone()))
-                                .child(
-                                    cell_fix(Alignment::Center).child(
-                                        install
-                                            .game_version
-                                            .clone()
-                                            .unwrap_or_else(|| "—".to_string()),
-                                    ),
-                                )
-                                .child(
-                                    cell_fix(Alignment::Center).child(
-                                        install.size.clone().unwrap_or_else(|| "—".to_string()),
-                                    ),
-                                )
+                                .child(cell_fix(Alignment::Center).child(install.game_version()))
+                                .child(cell_fix(Alignment::Center).child(install.size()))
                                 .child(
                                     cell_fix(Alignment::Center)
                                         .spacing(SPACING_XS)
@@ -531,16 +520,12 @@ impl Component for DeleteInstallPopup {
                 // lifetimes...
                 let install = self.delete_install.peek();
                 let install = install.as_ref().unwrap();
-                let game_version = install
-                    .game_version
-                    .clone()
-                    .unwrap_or_else(|| "—".to_string());
 
                 popup
                     .child(PopupTitle::new(tid!(
                         "delete_install_title",
                         id: &install.id,
-                        version: &game_version
+                        version: install.game_version()
                     )))
                     .child(
                         PopupContent::new().child(

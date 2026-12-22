@@ -100,15 +100,16 @@ pub fn sidebar_link(
 }
 
 pub fn install_widget(install: &Install) -> Rect {
+    let show_version = install.is_valid() && !install.id.contains(&install.game_version());
+
     rect()
         .content(Content::Flex)
         .horizontal()
         .spacing(SPACING_SM)
         .child(label().text(install.id.clone()))
-        .maybe_child(
-            install
-                .game_version
-                .as_ref()
-                .map(|gv| label().caption().text(format!("[{}]", gv))),
-        )
+        .maybe_child(show_version.then(|| {
+            label()
+                .caption()
+                .text(format!("vs{}", install.game_version()))
+        }))
 }

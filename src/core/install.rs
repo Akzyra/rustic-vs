@@ -15,11 +15,18 @@ const VERSION_PREFIX: &str = "version-";
 const VERSION_SUFFIX: &str = ".txt";
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum State {
+    Valid { game_version: String },
+    UnknownVersion,
+    MissingExecutable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Install {
     pub id: String,
-    pub game_version: Option<String>,
+    pub state: State,
     pub path: PathBuf,
-    pub size: Option<String>,
+    size: Option<String>,
 }
 
 #[derive(Error, Debug)]
@@ -29,17 +36,21 @@ pub enum InstallError {
 
     #[error("Instance path has bad name: {0:?}")]
     BadDirName(OsString),
-
-    #[error("Missing game executable (exe/dll)")]
-    MissingExecutable(),
 }
 impl Install {
     pub fn create(cwd: &Path, unsafe_id: String, game_version: Option<String>) -> Self {
         let id = filenamify(&unsafe_id);
+
+        let state = if let Some(game_version) = game_version {
+            State::Valid { game_version }
+        } else {
+            State::UnknownVersion
+        };
+
         Self {
             path: cwd.join(DIR_NAME).join(&id),
             id,
-            game_version,
+            state,
             size: None,
         }
     }
@@ -56,25 +67,55 @@ impl Install {
             return Err(InstallError::BadDirName(dir_name.to_os_string()));
         };
 
-        if !dir_path.join(GAME_DLL).exists() && !dir_path.join(GAME_EXE).exists() {
-            return Err(InstallError::MissingExecutable());
-        }
-
         let id = dir_name_str.to_string();
-        let game_version = get_game_version(&dir_path);
-        let size = get_folder_size(&dir_path);
-
-        Ok(Install {
+        let mut install = Install {
             id,
-            game_version,
             path: dir_path,
-            size,
-        })
+            // default to unknown data
+            state: State::UnknownVersion,
+            size: None,
+        };
+
+        // query data from disk
+        install.reload();
+
+        Ok(install)
     }
 
     pub fn reload(&mut self) {
-        self.game_version = get_game_version(&self.path);
+        if !self.path.join(GAME_DLL).exists() && !self.path.join(GAME_EXE).exists() {
+            self.state = State::MissingExecutable;
+        } else {
+            self.state = if let Some(game_version) = get_game_version(&self.path) {
+                State::Valid { game_version }
+            } else {
+                State::UnknownVersion
+            };
+        }
         self.size = get_folder_size(&self.path);
+    }
+
+    pub fn is_valid(&self) -> bool {
+        match self.state {
+            State::Valid { .. } => true,
+            _ => false,
+        }
+    }
+
+    pub fn game_version(&self) -> &str {
+        match self.state {
+            State::Valid {
+                ref game_version, ..
+            } => game_version,
+            _ => "—",
+        }
+    }
+
+    pub fn size(&self) -> &str {
+        match self.size {
+            Some(ref size) => size,
+            None => "—",
+        }
     }
 }
 
