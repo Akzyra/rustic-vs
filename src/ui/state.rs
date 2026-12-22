@@ -36,6 +36,10 @@ impl AppState {
         self.instances.iter().find(|instance| instance.id == id)
     }
 
+    pub fn instance_mut(&mut self, id: &str) -> Option<&mut Instance> {
+        self.instances.iter_mut().find(|instance| instance.id == id)
+    }
+
     /// Resolve the install an instance points to.
     pub fn install_of(&self, instance: &Instance) -> Option<&Install> {
         instance

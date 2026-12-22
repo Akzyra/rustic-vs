@@ -1,5 +1,6 @@
 use crate::core::install::{Install, State};
 use crate::ui::app::Route;
+use freya::icons::lucide;
 use freya::prelude::*;
 
 pub const SPACING_XS: f32 = 4.0;
@@ -106,6 +107,47 @@ pub fn install_color(state: &State) -> Color {
         State::UnknownVersion => theme.colors.warning,
         State::MissingExecutable => theme.colors.error,
     }
+}
+
+pub fn install_select(
+    installs: &[Install],
+    mut selected: freya::prelude::State<Option<String>>,
+) -> Rect {
+    let on_clear_install = move |_: Event<PressEventData>| selected.set(None);
+
+    let selected_id = selected.read().clone();
+    let selected_item = selected_id
+        .as_deref()
+        .and_then(|id| installs.iter().find(|install| install.id == id))
+        .map_or_else(
+            || "—".into_element(),
+            |install| install_widget(install).into_element(),
+        );
+
+    flex_rect(Direction::Horizontal, SPACING_XS)
+        .width(Size::fill())
+        .cross_align(Alignment::Center)
+        .child(
+            // flex wrapper so the select shrinks for the clear button
+            rect().width(Size::flex(1.0)).child(
+                Select::new()
+                    .width(Size::fill())
+                    .selected_item(selected_item)
+                    .children(installs.iter().map(|install| {
+                        let on_select_install = {
+                            let install_id = install.id.clone();
+                            move |_: Event<PressEventData>| selected.set(Some(install_id.clone()))
+                        };
+
+                        MenuItem::new()
+                            .key(&install.id)
+                            .selected(selected_id.as_ref() == Some(&install.id))
+                            .on_press(on_select_install)
+                            .child(install_widget(install))
+                    })),
+            ),
+        )
+        .child(icon_button(Size::px(18.0), lucide::list_x()).on_press(on_clear_install))
 }
 
 pub fn install_widget(install: &Install) -> Rect {

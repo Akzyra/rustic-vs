@@ -181,7 +181,6 @@ impl Component for AddInstancePopup {
                 selected_install.set(None);
             })
             .into();
-        let on_clear_install = move |_: Event<PressEventData>| selected_install.set(None);
         let on_cancel = {
             let on_close = on_close.clone();
             move |_: Event<PressEventData>| on_close.call(())
@@ -194,7 +193,6 @@ impl Component for AddInstancePopup {
 
         let label_width = Size::px(100.0);
         let state = radio.read();
-        let selected_install_id = selected_install.read().clone();
 
         Popup::new()
             .width(Size::px(450.0))
@@ -216,53 +214,7 @@ impl Component for AddInstancePopup {
                                 .child(form_row(
                                     &label_width,
                                     tid!("install_id"),
-                                    flex_rect(Direction::Horizontal, SPACING_SM)
-                                        .width(Size::flex(1.0))
-                                        .child(
-                                            // need a proper flex that shinks for the X button
-                                            rect().width(Size::flex(1.0)).child(
-                                                Select::new()
-                                                    // fill the parent fully
-                                                    .width(Size::fill())
-                                                    .selected_item(
-                                                        selected_install_id
-                                                            .as_deref()
-                                                            .and_then(|id| state.install(id))
-                                                            .map_or_else(
-                                                                || "--".into_element(),
-                                                                |install| {
-                                                                    install_widget(install)
-                                                                        .into_element()
-                                                                },
-                                                            ),
-                                                    )
-                                                    .children(state.installs.iter().map(
-                                                        |install| {
-                                                            let on_select_install = {
-                                                                let install_id = install.id.clone();
-                                                                move |_: Event<PressEventData>| {
-                                                                    selected_install.set(Some(
-                                                                        install_id.clone(),
-                                                                    ))
-                                                                }
-                                                            };
-
-                                                            MenuItem::new()
-                                                                .key(&install.id)
-                                                                .selected(
-                                                                    selected_install_id.as_ref()
-                                                                        == Some(&install.id),
-                                                                )
-                                                                .on_press(on_select_install)
-                                                                .child(install_widget(install))
-                                                        },
-                                                    )),
-                                            ),
-                                        )
-                                        .child(
-                                            icon_button(Size::px(24.0), lucide::x())
-                                                .on_press(on_clear_install),
-                                        ),
+                                    install_select(&state.installs, selected_install),
                                 )),
                         ),
                     )
