@@ -1,8 +1,10 @@
 use crate::ui::components::*;
+use crate::ui::state::AppChannel;
 use crate::vs::api::{FeedEntry, load_news_feed};
 use freya::i18n::tid;
 use freya::icons::lucide;
 use freya::prelude::*;
+use freya::radio::use_radio;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -26,29 +28,29 @@ pub struct News;
 
 impl Component for News {
     fn render(&self) -> impl IntoElement {
-        let mut feed = use_consume::<State<NewsFeed>>();
+        let mut radio = use_radio(AppChannel::News);
         let mut future = use_future(move || async move {
-            if feed.peek().is_cached() {
+            if radio.peek_state().news.is_cached() {
                 return;
             }
-            feed.set(NewsFeed::Loading);
-            match load_news_feed().await {
-                Ok(entries) => {
-                    feed.set(NewsFeed::Loaded(entries.into_iter().map(Rc::new).collect()))
-                }
+            radio.write().news = NewsFeed::Loading;
+            let feed = match load_news_feed().await {
+                Ok(entries) => NewsFeed::Loaded(entries.into_iter().map(Rc::new).collect()),
                 Err(e) => {
                     log::error!("failed to load news feed: {}", e);
-                    feed.set(NewsFeed::Failed(e.to_string()));
+                    NewsFeed::Failed(e.to_string())
                 }
-            }
+            };
+            radio.write().news = feed;
         });
 
         let on_refresh = move |_: Event<PressEventData>| {
-            feed.set(NewsFeed::NotLoaded);
+            radio.write().news = NewsFeed::NotLoaded;
             future.start();
         };
 
-        let loading = !feed.read().is_cached();
+        let state = radio.read();
+        let loading = !state.news.is_cached();
 
         flex_rect(Direction::Vertical, SPACING_MD)
             .theme_background()
@@ -70,7 +72,7 @@ impl Component for News {
                     .animation(SkeletonAnimation::Shimmer)
                     .duration(Duration::from_secs(2))
                     // needs maybe_child since expect() would fail on None
-                    .maybe_child(match &*feed.read() {
+                    .maybe_child(match &state.news {
                         NewsFeed::Loaded(entries) => Some(
                             ScrollView::new()
                                 .expanded()

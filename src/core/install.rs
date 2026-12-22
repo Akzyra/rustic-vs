@@ -96,10 +96,7 @@ impl Install {
     }
 
     pub fn is_valid(&self) -> bool {
-        match self.state {
-            State::Valid { .. } => true,
-            _ => false,
-        }
+        matches!(self.state, State::Valid { .. })
     }
 
     pub fn game_version(&self) -> &str {

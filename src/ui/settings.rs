@@ -1,15 +1,17 @@
 use crate::core::settings::THEMES;
 use crate::ui::components::*;
 use crate::ui::get_theme;
+use crate::ui::state::AppChannel;
 use freya::i18n::tid;
 use freya::prelude::*;
+use freya::radio::use_radio;
 
 #[derive(PartialEq)]
 pub struct Settings;
 
 impl Component for Settings {
     fn render(&self) -> impl IntoElement {
-        let mut settings = use_consume::<State<crate::core::settings::Settings>>();
+        let radio = use_radio(AppChannel::Settings);
         let mut theme = use_theme();
 
         let current_name = theme.read().name;
@@ -43,10 +45,14 @@ impl Component for Settings {
                             .selected_item(current_name)
                             .children(THEMES.iter().map(|t| {
                                 let name = get_theme(t).name;
-                                let on_select_theme = move |_: Event<PressEventData>| {
-                                    theme.set(get_theme(t));
-                                    settings.write().theme = t.clone();
-                                    settings.peek().save();
+                                let on_select_theme = {
+                                    let mut radio = radio;
+                                    move |_: Event<PressEventData>| {
+                                        theme.set(get_theme(t));
+                                        let mut state = radio.write();
+                                        state.settings.theme = t.clone();
+                                        state.settings.save();
+                                    }
                                 };
 
                                 MenuItem::new()

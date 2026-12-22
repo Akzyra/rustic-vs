@@ -1,14 +1,15 @@
-use crate::core::install::{Install, load_installs};
-use crate::core::instance::{Instance, load_instances};
+use crate::core::install::load_installs;
+use crate::core::instance::load_instances;
 use crate::core::settings::load_settings;
 use crate::core::utils::launch_game;
 use crate::ui::components::*;
 use crate::ui::get_theme;
-use crate::ui::news::NewsFeed;
-use crate::vs::api::{Downloads, load_versions};
+use crate::ui::state::{AppChannel, AppState};
+use crate::vs::api::load_versions;
 use freya::i18n::*;
 use freya::icons::lucide;
 use freya::prelude::*;
+use freya::radio::*;
 use freya::router::*;
 
 pub fn app() -> impl IntoElement {
@@ -23,16 +24,14 @@ pub fn app() -> impl IntoElement {
 
     use_init_theme(|| get_theme(&settings.theme));
 
-    use_provide_context(|| State::create(settings));
-    use_provide_context(|| State::create(load_installs(&cwd)));
-    use_provide_context(|| State::create(load_instances(&cwd)));
-    use_provide_context(|| State::create(NewsFeed::default()));
+    let mut station = use_init_radio_station::<AppState, AppChannel>(|| {
+        AppState::new(settings, load_installs(&cwd), load_instances(&cwd))
+    });
 
-    let mut version_downloads = use_provide_context(|| State::create(Downloads::default()));
     use_future(move || async move {
         match load_versions().await {
             Ok(dl) => {
-                version_downloads.set(dl);
+                station.write_channel(AppChannel::Downloads).downloads = dl;
             }
             Err(e) => {
                 log::error!("Failed to load versions: {}", e);
@@ -70,40 +69,32 @@ struct Layout;
 
 impl Component for Layout {
     fn render(&self) -> impl IntoElement {
-        let installs = use_consume::<State<Vec<Install>>>();
-        let instances = use_consume::<State<Vec<Instance>>>();
-        let mut selected_instance_idx = use_provide_context(|| State::create(0));
+        let radio = use_radio(AppChannel::Instances);
 
         let on_launch = move |_: Event<PressEventData>| {
-            let instances = instances.peek();
-            let Some(instance) = instances.get(*selected_instance_idx.peek()) else {
+            let state = radio.read();
+            let Some(instance) = state.selected() else {
                 log::warn!("launch failed: no instance selected");
                 return;
             };
-            let Some(ref install_id) = instance.install_id else {
-                log::warn!("launch failed: instance `{}` install is None", instance.id);
+            let Some(install) = state.install_of(instance) else {
+                log::warn!(
+                    "launch failed: instance `{}` install `{:?}` not found",
+                    instance.id,
+                    instance.install_id
+                );
                 return;
             };
-            let installs = installs.peek();
-            let install = installs.iter().find(|install| install.id == *install_id);
 
-            if let Some(install) = install {
-                let res: Result<u32, std::io::Error> = launch_game(&install.path, &instance.path);
-                match res {
-                    Ok(pid) => log::info!("started game process {}", pid),
-                    Err(e) => log::error!("failed to launch: {}", e),
-                }
-            } else {
-                log::warn!(
-                    "launch failed: instance `{}` install `{}` not found",
-                    instance.id,
-                    install_id
-                )
+            match launch_game(&install.path, &instance.path) {
+                Ok(pid) => log::info!("started game process {}", pid),
+                Err(e) => log::error!("failed to launch: {}", e),
             }
         };
 
-        // index can be out of range when there are no instances or the selected one was removed
-        let selected_instance = instances.read().get(selected_instance_idx()).cloned();
+        let state = radio.read();
+        let selected_instance = state.selected();
+        let selected_id = selected_instance.map(|inst| inst.id.clone());
 
         rect()
             .theme_color()
@@ -154,24 +145,26 @@ impl Component for Layout {
                                     .as_ref()
                                     .map_or_else(|| "—".to_string(), |inst| inst.name.clone()),
                             )
-                            .children(instances.read().iter().enumerate().map(|(i, inst)| {
-                                let on_select_instance = move |_: Event<PressEventData>| {
-                                    selected_instance_idx.set(i);
+                            .children(state.instances.iter().map(|inst| {
+                                let on_select_instance = {
+                                    let instance_id = inst.id.clone();
+                                    let mut radio = radio;
+                                    move |_: Event<PressEventData>| {
+                                        radio.write().selected_instance = Some(instance_id.clone());
 
-                                    // update edit view if active
-                                    let rc = RouterContext::get();
-                                    if let Route::InstanceEdit { instance_id: _ } = rc.current()
-                                        && let Some(inst) = instances.peek().get(i)
-                                    {
-                                        let _ = rc.push(Route::InstanceEdit {
-                                            instance_id: inst.id.clone(),
-                                        });
-                                    };
+                                        // update edit view if active
+                                        let rc = RouterContext::get();
+                                        if let Route::InstanceEdit { .. } = rc.current() {
+                                            let _ = rc.push(Route::InstanceEdit {
+                                                instance_id: instance_id.clone(),
+                                            });
+                                        };
+                                    }
                                 };
 
                                 MenuItem::new()
                                     .key(&inst.id)
-                                    .selected(selected_instance_idx() == i)
+                                    .selected(selected_id.as_ref() == Some(&inst.id))
                                     .on_press(on_select_instance)
                                     .child(inst.name.clone())
                             })),
@@ -194,7 +187,7 @@ impl Component for Layout {
                             .enabled(selected_instance.is_some())
                             .on_press(on_launch)
                             .child(if let Some(selected_instance) = selected_instance {
-                                tid!("play", name: selected_instance.name)
+                                tid!("play", name: selected_instance.name.clone())
                             } else {
                                 tid!("no_instance_selected")
                             }),

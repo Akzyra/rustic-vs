@@ -1,9 +1,10 @@
-use crate::core::install::Install;
 use crate::core::instance::Instance;
 use crate::ui::components::*;
+use crate::ui::state::AppChannel;
 use freya::i18n::tid;
 use freya::icons::lucide;
 use freya::prelude::*;
+use freya::radio::use_radio;
 use freya::router::RouterContext;
 
 #[derive(PartialEq)]
@@ -11,11 +12,12 @@ pub struct Instances;
 
 impl Component for Instances {
     fn render(&self) -> impl IntoElement {
-        let instances = use_consume::<State<Vec<Instance>>>();
-        let mut selected_instance_idx = use_consume::<State<usize>>();
+        let radio = use_radio(AppChannel::Instances);
         let mut show_add = use_state(|| false);
 
         let on_add = move |_: Event<PressEventData>| show_add.set(true);
+
+        let state = radio.read();
 
         flex_rect(Direction::Vertical, SPACING_MD)
             .theme_background()
@@ -68,57 +70,56 @@ impl Component for Instances {
                             )),
                     )
                     .child(
-                        ScrollView::new().children(instances.read().iter().enumerate().map(
-                            |(i, instance)| {
-                                let on_open_folder = {
-                                    let instance_path = instance.path.clone();
-                                    move |_: Event<PressEventData>| {
-                                        if let Err(e) = open::that(&instance_path) {
-                                            log::error!("failed open path: {}", e)
-                                        };
-                                    }
-                                };
-                                let on_manage = {
-                                    let edit_target = super::app::Route::InstanceEdit {
-                                        instance_id: instance.id.clone(),
+                        ScrollView::new().children(state.instances.iter().map(|instance| {
+                            let on_open_folder = {
+                                let instance_path = instance.path.clone();
+                                move |_: Event<PressEventData>| {
+                                    if let Err(e) = open::that(&instance_path) {
+                                        log::error!("failed open path: {}", e)
                                     };
-                                    move |_: Event<PressEventData>| {
-                                        selected_instance_idx.set(i);
-                                        let _ = RouterContext::get().push(edit_target.clone());
-                                    }
-                                };
+                                }
+                            };
+                            let on_manage = {
+                                let instance_id = instance.id.clone();
+                                let mut radio = radio;
+                                move |_: Event<PressEventData>| {
+                                    radio.write().selected_instance = Some(instance_id.clone());
+                                    let _ = RouterContext::get().push(
+                                        super::app::Route::InstanceEdit {
+                                            instance_id: instance_id.clone(),
+                                        },
+                                    );
+                                }
+                            };
 
-                                TableRow::new()
-                                    .key(&instance.id)
-                                    .child(cell_fix(Alignment::Center).child(instance.name.clone()))
-                                    .child(
-                                        cell_fix(Alignment::Center).child(
-                                            instance
-                                                .install_id
-                                                .clone()
-                                                .unwrap_or_else(|| "—".to_string()),
-                                        ),
-                                    )
-                                    .child(cell_fix(Alignment::Center).child(
-                                        instance.size.clone().unwrap_or_else(|| "—".to_string()),
-                                    ))
-                                    .child(
-                                        cell_fix(Alignment::Center)
-                                            .spacing(SPACING_XS)
-                                            .child(
-                                                icon_button(Size::px(16.0), lucide::folder_open())
-                                                    .flat()
-                                                    .on_press(on_open_folder),
-                                            )
-                                            .child(
-                                                icon_button(Size::px(16.0), lucide::bolt())
-                                                    .flat()
-                                                    .on_press(on_manage),
-                                            )
-                                            .child("todo"),
-                                    )
-                            },
-                        )),
+                            let install_elem = state.install_of(instance).map_or_else(
+                                || "—".into_element(),
+                                |install| install_widget(install).into_element(),
+                            );
+
+                            TableRow::new()
+                                .key(&instance.id)
+                                .child(cell_fix(Alignment::Center).child(instance.name.clone()))
+                                .child(cell_fix(Alignment::Center).child(install_elem))
+                                .child(cell_fix(Alignment::Center).child(
+                                    instance.size.clone().unwrap_or_else(|| "—".to_string()),
+                                ))
+                                .child(
+                                    cell_fix(Alignment::Center)
+                                        .spacing(SPACING_XS)
+                                        .child(
+                                            icon_button(Size::px(16.0), lucide::folder_open())
+                                                .flat()
+                                                .on_press(on_open_folder),
+                                        )
+                                        .child(
+                                            icon_button(Size::px(16.0), lucide::bolt())
+                                                .flat()
+                                                .on_press(on_manage),
+                                        )
+                                        .child("todo"),
+                                )
+                        })),
                     ),
             )
             .child(AddInstancePopup { show: show_add })
@@ -134,15 +135,13 @@ impl Component for AddInstancePopup {
     fn render(&self) -> impl IntoElement {
         let mut open = self.show;
         let mut name = use_state(String::new);
-        let mut instances = use_consume::<State<Vec<Instance>>>();
-
-        let installs = use_consume::<State<Vec<Install>>>();
-        let mut selected_install_idx: State<Option<usize>> = use_state(|| None);
+        let mut radio = use_radio(AppChannel::Instances);
+        let mut selected_install = use_state(|| None::<String>);
 
         let on_close: EventHandler<()> = (move |_| {
             open.set(false);
             name.set(String::new());
-            selected_install_idx.set(None);
+            selected_install.set(None);
         })
         .into();
 
@@ -160,7 +159,7 @@ impl Component for AddInstancePopup {
                 };
 
                 let mut instance = Instance::create(&cwd, new_name, install_id);
-                if instances.peek().iter().any(|i| i.id == instance.id) {
+                if radio.read().instance(&instance.id).is_some() {
                     log::warn!(
                         "instance `{}` already exists, not adding a duplicate",
                         instance.id
@@ -174,28 +173,28 @@ impl Component for AddInstancePopup {
                 }
 
                 instance.reload();
-                instances.write().push(instance);
+                radio.write().instances.push(instance);
 
                 // reset
                 open.set(false);
                 name.set(String::new());
-                selected_install_idx.set(None);
+                selected_install.set(None);
             })
             .into();
-        let on_clear_install = move |_: Event<PressEventData>| selected_install_idx.set(None);
+        let on_clear_install = move |_: Event<PressEventData>| selected_install.set(None);
         let on_cancel = {
             let on_close = on_close.clone();
             move |_: Event<PressEventData>| on_close.call(())
         };
         let on_create = move |_: Event<PressEventData>| {
             let current_name = name.peek().clone();
-            let install_id = selected_install_idx
-                .peek()
-                .and_then(|i| installs.peek().get(i).map(|install| install.id.clone()));
+            let install_id = selected_install.peek().clone();
             on_submit.call((current_name, install_id));
         };
 
         let label_width = Size::px(100.0);
+        let state = radio.read();
+        let selected_install_id = selected_install.read().clone();
 
         Popup::new()
             .width(Size::px(450.0))
@@ -226,39 +225,38 @@ impl Component for AddInstancePopup {
                                                     // fill the parent fully
                                                     .width(Size::fill())
                                                     .selected_item(
-                                                        selected_install_idx.read().map_or(
-                                                            "--".into_element(),
-                                                            |i| {
-                                                                installs.peek().get(i).map_or(
-                                                                    "---".into_element(),
-                                                                    |si| {
-                                                                        install_widget(si)
-                                                                            .into_element()
-                                                                    },
-                                                                )
-                                                            },
-                                                        ),
+                                                        selected_install_id
+                                                            .as_deref()
+                                                            .and_then(|id| state.install(id))
+                                                            .map_or_else(
+                                                                || "--".into_element(),
+                                                                |install| {
+                                                                    install_widget(install)
+                                                                        .into_element()
+                                                                },
+                                                            ),
                                                     )
-                                                    .children(
-                                                        installs.read().iter().enumerate().map(
-                                                            |(i, install)| {
-                                                                let on_select_install =
-                                                                    move |_: Event<PressEventData>| {
-                                                                        selected_install_idx
-                                                                            .set(Some(i))
-                                                                    };
+                                                    .children(state.installs.iter().map(
+                                                        |install| {
+                                                            let on_select_install = {
+                                                                let install_id = install.id.clone();
+                                                                move |_: Event<PressEventData>| {
+                                                                    selected_install.set(Some(
+                                                                        install_id.clone(),
+                                                                    ))
+                                                                }
+                                                            };
 
-                                                                MenuItem::new()
-                                                                    .key(&install.id)
-                                                                    .selected(
-                                                                        selected_install_idx()
-                                                                            == Some(i),
-                                                                    )
-                                                                    .on_press(on_select_install)
-                                                                    .child(install_widget(install))
-                                                            },
-                                                        ),
-                                                    ),
+                                                            MenuItem::new()
+                                                                .key(&install.id)
+                                                                .selected(
+                                                                    selected_install_id.as_ref()
+                                                                        == Some(&install.id),
+                                                                )
+                                                                .on_press(on_select_install)
+                                                                .child(install_widget(install))
+                                                        },
+                                                    )),
                                             ),
                                         )
                                         .child(
@@ -270,11 +268,7 @@ impl Component for AddInstancePopup {
                     )
                     .child(
                         PopupButtons::new()
-                            .child(
-                                Button::new()
-                                    .on_press(on_cancel)
-                                    .child(tid!("cancel")),
-                            )
+                            .child(Button::new().on_press(on_cancel).child(tid!("cancel")))
                             .child(
                                 Button::new()
                                     .filled()

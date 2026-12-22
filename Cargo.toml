@@ -15,7 +15,7 @@ fs_extra = "1"
 open = "5"
 thiserror = "2"
 filenamify = "0.1.2"
-freya = { version = "0.5.4", features = ["i18n", "router", "icons-lucide"] }
+freya = { version = "0.5.4", features = ["i18n", "router", "radio", "icons-lucide"] }
 serde = { version = "1", features = ["derive"] }
 indexmap = { version = "2", features = ["serde"] }
 json5 = "1.3"

@@ -1,7 +1,8 @@
-use crate::core::instance::Instance;
 use crate::ui::components::*;
+use crate::ui::state::AppChannel;
 use freya::i18n::tid;
 use freya::prelude::*;
+use freya::radio::use_radio;
 
 #[derive(PartialEq)]
 pub struct InstanceEdit {
@@ -10,15 +11,18 @@ pub struct InstanceEdit {
 
 impl Component for InstanceEdit {
     fn render(&self) -> impl IntoElement {
-        let instance_id = self.instance_id.clone();
-        let instances_state = use_consume::<State<Vec<Instance>>>();
-        let instances = instances_state.peek();
-        let selected_instance_idx = use_consume::<State<usize>>();
+        let radio = use_radio(AppChannel::Instances);
 
-        let instance = instances.iter().find(|i| i.id == instance_id).unwrap();
+        let state = radio.read();
+        let Some(instance) = state.instance(&self.instance_id) else {
+            return main_rect(tid!("instance_not_found", id: self.instance_id.clone()));
+        };
+        let install = state
+            .install_of(instance)
+            .map_or_else(|| "—".to_string(), |install| install.id.clone());
 
         main_rect(tid!("instance_edit_header", name: instance.name.clone()))
-            .child(format!("IDX {}", *selected_instance_idx.peek()))
+            .child(format!("install: {install}"))
             .child("todo: add this..")
     }
 }

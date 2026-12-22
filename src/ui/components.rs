@@ -109,7 +109,7 @@ pub fn install_color(state: &State) -> Color {
 }
 
 pub fn install_widget(install: &Install) -> Rect {
-    let show_version = install.is_valid() && !install.id.contains(&install.game_version());
+    let show_version = install.is_valid() && !install.id.contains(install.game_version());
 
     rect()
         .content(Content::Flex)

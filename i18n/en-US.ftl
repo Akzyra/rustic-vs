@@ -61,3 +61,4 @@ settings_theme_light = Light
 
 # page: instance_edit
 instance_edit_header = Current: {$name}
+instance_not_found = Instance `{$id}` not found

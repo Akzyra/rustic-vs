@@ -1,11 +1,12 @@
 use crate::core::install::{Install, load_installs};
 use crate::ui::components::*;
 use crate::ui::installs::AddInstallState::{Done, Unpacking};
-use crate::vs::api::Downloads;
+use crate::ui::state::AppChannel;
 use crate::vs::{Progress, download_vs, unpack_vs};
 use freya::i18n::tid;
 use freya::icons::lucide;
 use freya::prelude::*;
+use freya::radio::use_radio;
 use std::ops::Deref;
 use tokio::sync::watch;
 
@@ -16,17 +17,14 @@ pub struct Installs;
 
 impl Component for Installs {
     fn render(&self) -> impl IntoElement {
-        let mut installs = use_consume::<State<Vec<Install>>>();
+        let mut radio = use_radio(AppChannel::Installs);
         let mut show_add = use_state(|| false);
         let mut show_delete = use_state(|| false);
         let mut delete_install = use_state(|| None::<Install>);
 
         let on_reload = move |_: Event<PressEventData>| {
-            let mut installs = installs.write();
-            installs.clear();
-
             let cwd = std::env::current_dir().expect("CWD must exist");
-            *installs = load_installs(&cwd);
+            radio.write().installs = load_installs(&cwd);
         };
         let on_add = move |_: Event<PressEventData>| show_add.set(true);
 
@@ -81,8 +79,8 @@ impl Component for Installs {
                                 label().font_weight(FontWeight::BOLD).text(tid!("actions")),
                             )),
                     )
-                    .child(
-                        ScrollView::new().children(installs.read().iter().map(|install| {
+                    .child(ScrollView::new().children(radio.read().installs.iter().map(
+                        |install| {
                             let on_open_folder = {
                                 let install_path = install.path.clone();
                                 move |_: Event<PressEventData>| {
@@ -125,8 +123,8 @@ impl Component for Installs {
                                                 .on_press(on_delete_open),
                                         ),
                                 )
-                        })),
-                    ),
+                        },
+                    ))),
             )
             .child(AddInstallPopup { show: show_add })
             .child(DeleteInstallPopup {
@@ -157,8 +155,8 @@ impl Component for AddInstallPopup {
         let mut unstable = use_state(|| false);
         let mut selected_version = use_state(|| LATEST.to_string());
 
-        let downloads = use_consume::<State<Downloads>>();
-        let mut installs = use_consume::<State<Vec<Install>>>();
+        let radio = use_radio(AppChannel::Downloads);
+        let mut installs = use_radio(AppChannel::Installs);
         let mut install = use_state(|| None::<Install>);
 
         let mut state = use_state(|| AddInstallState::New);
@@ -212,7 +210,7 @@ impl Component for AddInstallPopup {
             let new_install = install.read().clone();
             let mut new_install2 = new_install.unwrap();
             new_install2.reload();
-            installs.write().push(new_install2.clone());
+            installs.write().installs.push(new_install2.clone());
 
             // reset
             show.set(false);
@@ -236,9 +234,7 @@ impl Component for AddInstallPopup {
                 };
 
                 let new_install = Install::create(&cwd, new_id, Some(game_version));
-                if new_install.id != "test"
-                    && installs.peek().iter().any(|i| i.id == new_install.id)
-                {
+                if new_install.id != "test" && installs.read().install(&new_install.id).is_some() {
                     // TODO: show error in UI
                     log::warn!(
                         "install `{}` already exists, not adding a duplicate",
@@ -248,7 +244,8 @@ impl Component for AddInstallPopup {
                 }
 
                 let selected_version = selected_version.peek().clone();
-                let downloads = downloads.peek();
+                // let app = ;
+                let downloads = &radio.read().downloads;
                 let dl_info = if LATEST.eq(&selected_version) {
                     downloads.get_latest_info(crate::PLATFORM)
                 } else {
@@ -362,7 +359,7 @@ impl Component for AddInstallPopup {
                                             // TODO: fix sorting
                                             select_downloads(
                                                 selected_version,
-                                                downloads.read().get_versions(unstable()),
+                                                radio.read().downloads.get_versions(unstable()),
                                             ),
                                         )
                                         .child(tool_tipped(
@@ -480,7 +477,7 @@ impl Component for DeleteInstallPopup {
         let mut show = self.show;
         let delete_install = self.delete_install;
 
-        let mut installs = use_consume::<State<Vec<Install>>>();
+        let mut radio = use_radio(AppChannel::Installs);
         let mut deleting = use_state(|| false);
 
         let on_delete: EventHandler<()> = (move |_| {
@@ -492,8 +489,9 @@ impl Component for DeleteInstallPopup {
 
                     match tokio::fs::remove_dir_all(&delete_install.path).await {
                         Ok(_) => {
-                            installs
+                            radio
                                 .write()
+                                .installs
                                 .retain(|install| install.id != delete_install.id);
                             deleting.set(false);
                             show.set(false);

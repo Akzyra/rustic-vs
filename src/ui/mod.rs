@@ -8,6 +8,7 @@ mod instance_edit;
 mod instances;
 mod news;
 mod settings;
+mod state;
 
 fn get_theme(theme: &Theme) -> freya::prelude::Theme {
     match theme {

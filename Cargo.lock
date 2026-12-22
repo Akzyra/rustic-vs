@@ -1694,6 +1694,7 @@ dependencies = [
  "freya-icons",
  "freya-markdown",
  "freya-metrics-plugin",
+ "freya-radio",
  "freya-router",
  "freya-winit",
  "torin",
@@ -1881,6 +1882,15 @@ dependencies = [
  "freya-engine",
  "freya-winit",
  "tracing",
+]
+
+[[package]]
+name = "freya-radio"
+version = "0.5.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0e1388b0d26a5cdeddd071712433ef77b149d1339941006807f630390968ac06"
+dependencies = [
+ "freya-core",
 ]
 
 [[package]]
