@@ -101,7 +101,11 @@ impl Component for Installs {
 
                             TableRow::new()
                                 .key(&install.id)
-                                .child(cell_fix(Alignment::Center).child(install.id.clone()))
+                                .child(
+                                    cell_fix(Alignment::Center)
+                                        .color(install_color(&install.state))
+                                        .child(install.id.clone()),
+                                )
                                 .child(cell_fix(Alignment::Center).child(install.game_version()))
                                 .child(cell_fix(Alignment::Center).child(install.size()))
                                 .child(

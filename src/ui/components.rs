@@ -1,4 +1,4 @@
-use crate::core::install::Install;
+use crate::core::install::{Install, State};
 use crate::ui::app::Route;
 use freya::prelude::*;
 
@@ -99,12 +99,22 @@ pub fn sidebar_link(
     .exact(true)
 }
 
+pub fn install_color(state: &State) -> Color {
+    let theme = get_theme_or_default().peek();
+    match state {
+        State::Valid { .. } => theme.colors.text_primary,
+        State::UnknownVersion => theme.colors.warning,
+        State::MissingExecutable => theme.colors.error,
+    }
+}
+
 pub fn install_widget(install: &Install) -> Rect {
     let show_version = install.is_valid() && !install.id.contains(&install.game_version());
 
     rect()
         .content(Content::Flex)
         .horizontal()
+        .color(install_color(&install.state))
         .spacing(SPACING_SM)
         .child(label().text(install.id.clone()))
         .maybe_child(show_version.then(|| {
