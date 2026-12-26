@@ -10,13 +10,9 @@ Rustic
 ~~Basic instance and mod manager for Vintage Story.~~   
 Just a basic, barely functional mockup for now.
 
-## !! VERY WIP !!
+## !! VERY WIP² !!
 
-Redoing everything with [freya](https://crates.io/crates/freya)...
-
-<a href="screenshot.png">
-  <img alt="Shows the full window, active page is the RSS feed" src="screenshot.png" width="400"/>
-</a>
+Redoing everything with [egui](https://github.com/emilk/egui)...
 
 ## Features
 
@@ -37,7 +33,8 @@ Redoing everything with [freya](https://crates.io/crates/freya)...
 
 ## Thanks to
 
-* [Freya](https://github.com/marc2332/freya) is a very cool Rust UI
+* [egui](https://github.com/emilk/egui) is a great and compact immediate mode GUI
+* [Freya](https://github.com/marc2332/freya) is a very cool Rust UI, just not what I feel is right for Rustic
 * [Lucide](https://lucide.dev/icons/) is a nice icon set, included in Freya
 * [inno](https://github.com/russellbanks/inno) avoids having to run installers, no registry pollution
 

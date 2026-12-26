@@ -4,11 +4,9 @@
 )]
 
 use crate::vs::api::DownloadPlatform;
-use freya::prelude::{LaunchConfig, WindowConfig, launch};
 use tokio::runtime::Builder;
 
 mod core;
-mod ui;
 mod vs;
 
 static NAME: &str = env!("CARGO_PKG_NAME");
@@ -31,7 +29,6 @@ const PLATFORM: DownloadPlatform = {
     #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
     { DownloadPlatform::MacX64 }
 };
-const ICON: &[u8] = include_bytes!("../assets/temp.png");
 
 fn main() -> Result<(), fern::InitError> {
     fern::Dispatch::new()
@@ -59,14 +56,7 @@ fn main() -> Result<(), fern::InitError> {
     let rt = Builder::new_multi_thread().enable_all().build().unwrap();
     let _rt = rt.enter();
 
-    launch(
-        LaunchConfig::new().with_window(
-            WindowConfig::new(ui::app)
-                .with_min_size(750.0, 500.0)
-                .with_icon(LaunchConfig::window_icon(ICON))
-                .with_title("Rustic VS"),
-        ),
-    );
+    //TODO: write egui UI
 
     Ok(())
 }
