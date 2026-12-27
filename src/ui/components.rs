@@ -104,6 +104,12 @@ pub fn path_link(ui: &mut Ui, path: &Path, actions: &mut Vec<Action>) -> Respons
     response
 }
 
+/// Red button with a trash icon for deleting user data.
+pub fn danger_button(ui: &mut Ui, enabled: bool, label: &str) -> Response {
+    let text = RichText::new(icon_text(icon::TRASH, label)).color(DELETE_TEXT);
+    ui.add_enabled(enabled, Button::new(text).fill(ui.visuals().error_fg_color))
+}
+
 /// Red delete button that asks for a second click within [`DELETE_CONFIRM_SECS`].
 /// `id_salt` identifies what is deleted, returns true on the confirming click.
 pub fn delete_button(ui: &mut Ui, id_salt: impl AsIdSalt, what: &str) -> bool {
@@ -123,9 +129,7 @@ pub fn delete_button(ui: &mut Ui, id_salt: impl AsIdSalt, what: &str) -> bool {
         Some(_) => ("Confirm delete", format!("click again to {what}")),
         None => ("Delete", what.to_string()),
     };
-    let text = RichText::new(icon_text(icon::TRASH, label)).color(DELETE_TEXT);
-    let clicked = ui
-        .add(Button::new(text).fill(ui.visuals().error_fg_color))
+    let clicked = danger_button(ui, true, label)
         .on_hover_text(hover)
         .clicked();
     match (clicked, remaining) {

@@ -6,9 +6,9 @@ use crate::core::instance::{BROKEN_CONFIG_NAME, Instance};
 use crate::core::settings::{THEMES, Theme};
 use crate::core::utils::ensure_data_dirs;
 use components::{
-    IfMissing, delete_button, game_version, icon_text, install_label, install_status,
-    instance_install_label, open_button, open_target, path_link, play_button, running_marker,
-    scale_ui,
+    IfMissing, danger_button, delete_button, game_version, icon_text, install_label,
+    install_status, instance_install_label, open_button, open_target, path_link, play_button,
+    running_marker, scale_ui,
 };
 use eframe::egui::collapsing_header::CollapsingState;
 use eframe::egui::{self, Align, Layout, RichText, Ui, WidgetText};
@@ -48,6 +48,7 @@ const BACKGROUND_POLL_INTERVAL: Duration = Duration::from_millis(100);
 const CACHE_DEFAULT_MAX_AGE_DAYS: u64 = 30;
 const CACHE_MAX_AGE_RANGE: std::ops::RangeInclusive<u64> = 1..=365;
 const ERROR_WINDOW_SIZE: [f32; 2] = [480.0, 160.0];
+const DELETE_MODAL_WIDTH: f32 = 420.0;
 
 pub fn run(cwd: &Path) -> eframe::Result {
     let mut state = AppState::load(cwd);
@@ -950,6 +951,14 @@ struct InstancesTab {
     view: InstancesView,
     /// row to scroll to on the next frame, set by [`Action::ShowInstance`]
     scroll_to: Option<String>,
+    /// open delete confirmation
+    delete: Option<DeleteConfirm>,
+}
+
+/// Delete confirmation of an instance, the user types its name.
+struct DeleteConfirm {
+    id: String,
+    typed: String,
 }
 
 #[derive(Default)]
@@ -979,8 +988,20 @@ fn instance_list(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action>, tab: 
     let selected = state.selected_instance(|instance| matches_filter(&instance.name, &filter));
     if let Some(instance) = selected {
         details_panel(ui, "instance_details", |ui| {
-            instance_details(ui, state, instance, actions, &mut tab.draft)
+            instance_details(
+                ui,
+                state,
+                instance,
+                actions,
+                &mut tab.draft,
+                &mut tab.delete,
+            )
         });
+    }
+    if let Some(confirm) = &mut tab.delete
+        && delete_instance_modal(ui, state, actions, confirm)
+    {
+        tab.delete = None;
     }
     egui::CentralPanel::default()
         .frame(egui::Frame::NONE)
@@ -1169,6 +1190,7 @@ fn instance_details(
     instance: &Instance,
     actions: &mut Vec<Action>,
     draft: &mut InstanceDraft,
+    delete: &mut Option<DeleteConfirm>,
 ) {
     if draft.id != instance.id {
         *draft = InstanceDraft::from_instance(instance);
@@ -1260,8 +1282,88 @@ fn instance_details(
             {
                 actions.push(Action::SetActiveInstance(instance.id.clone()));
             }
+            // remaining space, keeps delete apart from the other buttons
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                if danger_button(ui, !state.is_running(&instance.id), "Delete")
+                    .on_hover_text("delete the instance with all its data")
+                    .on_disabled_hover_text("close the game first")
+                    .clicked()
+                {
+                    *delete = Some(DeleteConfirm {
+                        id: instance.id.clone(),
+                        typed: String::new(),
+                    });
+                }
+            });
         });
     });
+}
+
+/// Confirmation window for deleting an instance, returns true to close it.
+/// Delete is enabled once the typed text matches the instance name.
+fn delete_instance_modal(
+    ui: &Ui,
+    state: &AppState,
+    actions: &mut Vec<Action>,
+    confirm: &mut DeleteConfirm,
+) -> bool {
+    let Some(instance) = state.instances.get(&confirm.id) else {
+        return true;
+    };
+    let running = state.is_running(&instance.id);
+    let can_delete = !running && confirm.typed == instance.name;
+    let mut delete = false;
+    let mut cancel = false;
+    let modal = egui::Modal::new(egui::Id::unique("delete_instance")).show(ui.ctx(), |ui| {
+        ui.set_width(DELETE_MODAL_WIDTH);
+        ui.heading(icon_text(icon::TRASH, "Delete instance"));
+        ui.colored_label(
+            ui.visuals().error_fg_color,
+            icon_text(
+                icon::WARNING,
+                "This permanently deletes all data of this instance: saves, mods, \
+                 screenshots and settings. It cannot be undone.",
+            ),
+        );
+        ui.separator();
+        details_grid("delete_instance_grid").show(ui, |ui| {
+            detail_key(ui, "Name");
+            ui.strong(&instance.name);
+            ui.end_row();
+            detail_key(ui, "Path");
+            ui.add(egui::Label::new(instance.path.display().to_string()).truncate());
+            ui.end_row();
+            detail_key(ui, "Size");
+            ui.label(instance.size.as_deref().unwrap_or(EMPTY_CELL));
+            ui.end_row();
+        });
+        if running {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                icon_text(icon::GAME_CONTROLLER, "the game is running, close it first"),
+            );
+        }
+        ui.separator();
+        ui.label(format!("Type \"{}\" to confirm:", instance.name));
+        let input = ui.add(
+            egui::TextEdit::singleline(&mut confirm.typed)
+                .hint_text(&instance.name)
+                .desired_width(f32::INFINITY),
+        );
+        if ui.memory(|memory| memory.focused().is_none()) {
+            input.request_focus();
+        }
+        ui.horizontal(|ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                delete = danger_button(ui, can_delete, "Delete").clicked();
+                cancel = ui.button("Cancel").clicked();
+            });
+        });
+    });
+    if delete {
+        actions.push(Action::DeleteInstance(instance.id.clone()));
+    }
+    delete || cancel || modal.should_close()
 }
 
 /// Install picker for the draft with the colored status of the picked install.

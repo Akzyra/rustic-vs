@@ -190,6 +190,8 @@ pub enum Action {
     SelectInstall(String),
     Launch(String),
     DeleteInstall(String),
+    /// delete the instance folder with all user data, refused while it runs
+    DeleteInstance(String),
     DownloadInstall {
         id: String,
         version: String,
@@ -343,6 +345,7 @@ impl AppState {
                 }
                 self.cache_size = get_folder_size(&cache_dir());
             }
+            Action::DeleteInstance(id) => self.delete_instance(&id),
             Action::DeleteInstall(id) => {
                 if let Some(install) = self.installs.get(&id) {
                     match std::fs::remove_dir_all(&install.path) {
@@ -497,6 +500,27 @@ impl AppState {
         let id = instance.id.clone();
         self.instances.insert(id.clone(), instance);
         Some(id)
+    }
+
+    /// Deletes the instance folder with saves, mods and settings.
+    fn delete_instance(&mut self, id: &str) {
+        // the game keeps files open, the delete would stop halfway
+        if self.is_running(id) {
+            self.report_error(format!("`{id}` is running, close the game first"));
+            return;
+        }
+        let Some(instance) = self.instances.get(id) else {
+            return;
+        };
+        match std::fs::remove_dir_all(&instance.path) {
+            Ok(()) => log::info!("deleted instance `{id}`"),
+            Err(e) => self.report_error(format!("deleting instance `{id}` failed: {e}")),
+        }
+        self.instances = load_instances(&self.cwd);
+        // a new instance with the same name must not become active
+        if self.active().is_none() {
+            self.settings.active_instance = None;
+        }
     }
 
     /// Stops a running install task, its result arrives once cleanup is done.
