@@ -329,8 +329,13 @@ fn toolbar(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action>) {
         );
 
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            // a refresh would list the half-unpacked install
             if ui
-                .button(icon_text(icon::ARROWS_CLOCKWISE, "Refresh"))
+                .add_enabled(
+                    !state.is_installing(),
+                    egui::Button::new(icon_text(icon::ARROWS_CLOCKWISE, "Refresh")),
+                )
+                .on_disabled_hover_text("disabled while an install runs")
                 .clicked()
             {
                 actions.push(Action::Refresh);

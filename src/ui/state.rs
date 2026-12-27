@@ -279,20 +279,26 @@ impl AppState {
     pub fn poll(&mut self) {
         self.news.poll();
         self.versions.poll();
-        if let Some(task) = &mut self.install_task {
-            task.result.poll();
-            match task.result {
-                Fetch::Loaded(()) => {
-                    self.selected_install = Some(task.id.clone());
-                    self.install_task = None;
-                    self.installs = load_installs(&self.cwd);
-                    self.cache_size = get_folder_size(&cache_dir());
-                }
-                // nothing to show for a cancelled task, it already cleaned up
-                Fetch::Failed(_) if task.is_cancelled() => self.install_task = None,
-                _ => {}
-            }
+        let Some(task) = &mut self.install_task else {
+            return;
+        };
+        let was_loading = task.result.is_loading();
+        task.result.poll();
+        if !was_loading || task.result.is_loading() {
+            return;
         }
+        // the task ended: success, failure or cancel, its folder is final now
+        match task.result {
+            Fetch::Loaded(()) => {
+                self.selected_install = Some(task.id.clone());
+                self.install_task = None;
+            }
+            // nothing to show for a cancelled task, it already cleaned up
+            Fetch::Failed(_) if task.is_cancelled() => self.install_task = None,
+            _ => {}
+        }
+        self.installs = load_installs(&self.cwd);
+        self.cache_size = get_folder_size(&cache_dir());
     }
 
     fn download_install(&mut self, id: String, version: String) {
