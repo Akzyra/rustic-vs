@@ -11,6 +11,8 @@ use thiserror::Error;
 
 pub const DIR_NAME: &str = "instances";
 const CONFIG_NAME: &str = "instance.json5";
+/// unreadable config, moved aside so the user can recover it
+pub const BROKEN_CONFIG_NAME: &str = "instance.broken.json5";
 const MODS_DIR_NAME: &str = "Mods";
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -18,9 +20,11 @@ pub struct Instance {
     #[serde(skip)]
     pub id: String,
 
+    /// empty when missing, replaced by the id on load
+    #[serde(default)]
     pub name: String,
 
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub install_id: Option<String>,
 
     // runtime values
@@ -28,6 +32,9 @@ pub struct Instance {
     pub path: PathBuf,
     #[serde(skip)]
     pub size: Option<String>,
+    /// [`BROKEN_CONFIG_NAME`] exists, the config was reset
+    #[serde(skip)]
+    pub has_broken_config: bool,
 }
 
 pub type Instances = IndexMap<String, Instance>;
@@ -59,6 +66,7 @@ impl Instance {
             name,
             install_id,
             size: None,
+            has_broken_config: false,
         }
     }
 
@@ -85,33 +93,41 @@ impl Instance {
 
         let id = dir_name_str.to_string();
 
-        // parse config
+        // parse config, missing fields use their defaults
         let config_path = dir_path.join(CONFIG_NAME);
-        if let Ok(json) = std::fs::read_to_string(&config_path) {
-            if let Ok(mut inst) = json5::from_str::<Instance>(&json) {
-                // attach non serialized data
-                inst.id = id;
-                inst.size = get_folder_size(&dir_path);
-                inst.path = dir_path;
-                return Ok(inst);
-            } else {
-                log::warn!("failed parsing `{}` -> re-init", id);
+        let broken_path = dir_path.join(BROKEN_CONFIG_NAME);
+        let parsed = match std::fs::read_to_string(&config_path) {
+            Ok(json) => json5::from_str::<Instance>(&json)
+                .inspect_err(|e| {
+                    log::warn!("failed parsing `{id}`: {e}");
+                    // keep the file for manual recovery, replaces an older broken file
+                    if let Err(e) = std::fs::rename(&config_path, &broken_path) {
+                        log::error!("moving broken config of `{id}` failed: {e}");
+                    }
+                })
+                .ok(),
+            Err(_) => {
+                log::warn!("missing config `{id}`");
+                None
             }
-        } else {
-            log::warn!("missing config `{}` -> re-init", id);
-        }
-
-        // fallback: re-create information as best as possible
-        //TODO: keep backup of bad file? what if backup already exists?
-
-        let instance = Instance {
-            id: id.clone(),
-            name: id,
-            install_id: None,
-            size: get_folder_size(&dir_path),
-            path: dir_path,
         };
-        instance.save()?;
+
+        // fallback: defaults, written on the next save
+        let mut instance = parsed.unwrap_or_else(|| Instance {
+            id: String::new(),
+            name: String::new(),
+            install_id: None,
+            path: PathBuf::new(),
+            size: None,
+            has_broken_config: false,
+        });
+        if instance.name.trim().is_empty() {
+            instance.name.clone_from(&id);
+        }
+        instance.id = id;
+        instance.size = get_folder_size(&dir_path);
+        instance.has_broken_config = broken_path.exists();
+        instance.path = dir_path;
         Ok(instance)
     }
 

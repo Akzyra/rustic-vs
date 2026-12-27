@@ -1,5 +1,5 @@
 use crate::core::install::{Install, Installs, load_installs};
-use crate::core::instance::{Instance, Instances, load_instances};
+use crate::core::instance::{BROKEN_CONFIG_NAME, Instance, Instances, load_instances};
 use crate::core::settings::{Settings, Theme, load_settings};
 use crate::core::utils::{get_folder_size, launch_game};
 use crate::vs::api::{Downloads, FeedEntry, load_news_feed, load_versions};
@@ -185,6 +185,8 @@ pub enum Action {
     /// show an error in the status bar, it is logged too
     ReportError(String),
     ClearErrors,
+    /// delete the kept unreadable config of an instance
+    DeleteBrokenConfig(String),
     ResetLayout,
     FocusTab(Tab),
 }
@@ -245,6 +247,17 @@ impl AppState {
             Action::CancelInstall => self.cancel_install(),
             Action::ReportError(message) => self.report_error(message),
             Action::ClearErrors => self.errors.clear(),
+            Action::DeleteBrokenConfig(id) => {
+                let deleted = self.instances.get_mut(&id).map(|instance| {
+                    std::fs::remove_file(instance.path.join(BROKEN_CONFIG_NAME))
+                        .inspect(|()| instance.has_broken_config = false)
+                });
+                if let Some(Err(e)) = deleted {
+                    self.report_error(format!(
+                        "deleting {BROKEN_CONFIG_NAME} of `{id}` failed: {e}"
+                    ));
+                }
+            }
             Action::ClearCache(max_age_days) => {
                 if self.is_installing() {
                     log::warn!("not clearing the cache while an install runs");

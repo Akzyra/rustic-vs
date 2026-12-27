@@ -2,7 +2,7 @@ mod components;
 mod state;
 
 use crate::core::install::Install;
-use crate::core::instance::Instance;
+use crate::core::instance::{BROKEN_CONFIG_NAME, Instance};
 use crate::core::settings::{THEMES, Theme};
 use crate::core::utils::ensure_data_dirs;
 use components::{
@@ -1055,6 +1055,28 @@ fn instance_details(
         ui.horizontal(|ui| install_select(ui, state, draft));
         ui.end_row();
     });
+    // shown until the user deletes the kept file
+    if instance.has_broken_config {
+        ui.horizontal(|ui| {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                icon_text(icon::WARNING, "settings were unreadable and reset"),
+            )
+            .on_hover_text(format!(
+                "the old file is kept as {BROKEN_CONFIG_NAME} in the instance folder"
+            ));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                // the user marks the reset as resolved, the kept file is no longer needed
+                if ui
+                    .button(icon_text(icon::CHECK, "Remove broken json"))
+                    .on_hover_text(format!("delete {BROKEN_CONFIG_NAME} and hide this warning"))
+                    .clicked()
+                {
+                    actions.push(Action::DeleteBrokenConfig(instance.id.clone()));
+                }
+            });
+        });
+    }
     ui.separator();
     details_grid("instance_details_grid").show(ui, |ui| {
         detail_key(ui, "Path");
