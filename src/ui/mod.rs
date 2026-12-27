@@ -89,6 +89,7 @@ pub fn run(cwd: &Path) -> eframe::Result {
                 instance_draft: InstanceDraft::default(),
                 installs_tab: InstallsTab::default(),
                 instance_filter: String::new(),
+                instance_scroll_to: None,
                 cache_max_age_days: CACHE_DEFAULT_MAX_AGE_DAYS,
             }))
         }),
@@ -145,6 +146,8 @@ struct RusticApp {
     instance_draft: InstanceDraft,
     installs_tab: InstallsTab,
     instance_filter: String,
+    /// instance row to scroll to on the next frame, set by [`Action::ShowInstance`]
+    instance_scroll_to: Option<String>,
     /// input of "delete older than" in the settings tab
     cache_max_age_days: u64,
 }
@@ -170,6 +173,18 @@ impl RusticApp {
             Action::SetTheme(theme) => {
                 ctx.set_theme(egui_theme(&theme));
                 self.state.apply(Action::SetTheme(theme));
+            }
+            Action::ShowInstance(id) => {
+                // a filter hiding the row would also hide its card
+                let hidden = self.state.instances.get(&id).is_some_and(|instance| {
+                    !matches_filter(&instance.name, &self.instance_filter.to_lowercase())
+                });
+                if hidden {
+                    self.instance_filter.clear();
+                }
+                self.instance_scroll_to = Some(id.clone());
+                self.state.apply(Action::ShowInstance(id));
+                self.apply(ctx, Action::FocusTab(Tab::Instances));
             }
             action => self.state.apply(action),
         }
@@ -218,6 +233,7 @@ impl eframe::App for RusticApp {
                             instance_draft: &mut self.instance_draft,
                             installs_tab: &mut self.installs_tab,
                             instance_filter: &mut self.instance_filter,
+                            instance_scroll_to: &mut self.instance_scroll_to,
                             cache_max_age_days: &mut self.cache_max_age_days,
                         },
                     );
@@ -264,6 +280,7 @@ struct Tabs<'a> {
     instance_draft: &'a mut InstanceDraft,
     installs_tab: &'a mut InstallsTab,
     instance_filter: &'a mut String,
+    instance_scroll_to: &'a mut Option<String>,
     cache_max_age_days: &'a mut u64,
 }
 
@@ -298,6 +315,7 @@ impl TabViewer for Tabs<'_> {
                 self.actions,
                 self.instance_draft,
                 self.instance_filter,
+                self.instance_scroll_to,
             ),
             Tab::Installs => installs(ui, self.state, self.actions, self.installs_tab),
             Tab::News => news(ui, self.state, self.actions, self.markdown),
@@ -896,14 +914,19 @@ fn install_details(ui: &mut Ui, state: &AppState, install: &Install, actions: &m
             ui.label(EMPTY_CELL);
             ui.end_row();
         }
-        // TODO: clicking an instance focuses the instances tab and highlights it there,
-        // without making it the global active instance
         let (shown, hidden) = used_by.split_at(used_by.len().min(USED_BY_MAX_ROWS));
         shown.iter().enumerate().for_each(|(i, instance)| {
             if i > 0 {
                 ui.label("");
             }
-            ui.label(icon_text(icon::STACK, &instance.name));
+            // selects it in the Instances tab, the active instance stays
+            if ui
+                .link(icon_text(icon::STACK, &instance.name))
+                .on_hover_text("show in Instances")
+                .clicked()
+            {
+                actions.push(Action::ShowInstance(instance.id.clone()));
+            }
             ui.end_row();
         });
         if !hidden.is_empty() {
@@ -932,6 +955,7 @@ fn instances(
     actions: &mut Vec<Action>,
     draft: &mut InstanceDraft,
     filter: &mut String,
+    scroll_to: &mut Option<String>,
 ) {
     // the card is hidden while the filter hides its row
     let filter_lower = filter.to_lowercase();
@@ -947,7 +971,7 @@ fn instances(
         .show(ui, |ui| {
             // TODO: add instance, new or import
             let _ = filter_row(ui, "instance_filter", filter);
-            instance_table(ui, state, selected, filter, actions);
+            instance_table(ui, state, selected, filter, scroll_to.take(), actions);
         });
 }
 
@@ -956,6 +980,7 @@ fn instance_table(
     state: &AppState,
     selected: Option<&Instance>,
     filter: &str,
+    scroll_to: Option<String>,
     actions: &mut Vec<Action>,
 ) {
     let filter = filter.to_lowercase();
@@ -967,9 +992,14 @@ fn instance_table(
     instances.sort_by(|a, b| cmp_names(&a.name, &b.name));
     let active_id = state.active().map(|instance| &instance.id);
     let row_height = ui.spacing().interact_size.y;
+    let scroll_row = scroll_to.and_then(|id| instances.iter().position(|i| i.id == id));
     // selectable labels take the click, rows would not get selected
     ui.style_mut().interaction.selectable_labels = false;
-    TableBuilder::new(ui)
+    let mut table = TableBuilder::new(ui);
+    if let Some(row) = scroll_row {
+        table = table.scroll_to_row(row, Some(Align::Center));
+    }
+    table
         .striped(true)
         .sense(egui::Sense::click())
         .cell_layout(Layout::left_to_right(Align::Center))

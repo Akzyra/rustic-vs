@@ -185,6 +185,8 @@ pub enum Action {
     LoadVersions,
     SetActiveInstance(String),
     SelectInstance(String),
+    /// select an instance, scroll to its row and focus the Instances tab, active stays
+    ShowInstance(String),
     SelectInstall(String),
     Launch(String),
     DeleteInstall(String),
@@ -301,6 +303,8 @@ impl AppState {
             Action::LoadVersions => self.versions = Fetch::spawn("versions", load_versions()),
             Action::SetActiveInstance(id) => self.settings.active_instance = Some(id),
             Action::SelectInstance(id) => self.selected_instance = Some(id),
+            // the filter and the tab are owned by the app
+            Action::ShowInstance(id) => self.selected_instance = Some(id),
             Action::SelectInstall(id) => self.selected_install = Some(id),
             Action::Launch(id) => self.launch(&id),
             Action::DownloadInstall { id, version } => self.download_install(id, version),
