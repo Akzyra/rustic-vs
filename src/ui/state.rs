@@ -3,7 +3,7 @@ use crate::core::instance::{Instance, Instances, load_instances};
 use crate::core::settings::{Settings, Theme, load_settings};
 use crate::core::utils::launch_game;
 use crate::vs::api::{Downloads, FeedEntry, load_news_feed, load_versions};
-use crate::vs::{Progress, download_vs, unpack_vs};
+use crate::vs::{DownloadStage, Progress, download_vs, unpack_vs};
 use egui_dock::DockState;
 use serde::{Deserialize, Serialize};
 use std::error::Error;
@@ -108,6 +108,7 @@ pub type NewsFeed = Fetch<Vec<FeedEntry>>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InstallStage {
+    Verifying,
     Downloading,
     Unpacking,
 }
@@ -289,8 +290,12 @@ impl AppState {
                 return Err(format!("install folder {} already exists", path.display()).into());
             }
             let info = info.ok_or("version not available for this platform")?;
-            let installed = download_vs(&info, &task_cancel, |progress| {
-                tx.send_replace((InstallStage::Downloading, progress));
+            let installed = download_vs(&info, &task_cancel, |stage, progress| {
+                let stage = match stage {
+                    DownloadStage::Verifying => InstallStage::Verifying,
+                    DownloadStage::Downloading => InstallStage::Downloading,
+                };
+                tx.send_replace((stage, progress));
             })
             .map_err(Box::<dyn Error>::from)
             .and_then(|archive| {

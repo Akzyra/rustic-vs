@@ -1,6 +1,8 @@
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use std::io;
 use std::path::{Path, PathBuf};
+use thiserror::Error;
 
 const CONFIG_NAME: &str = "rustic.json5";
 
@@ -27,14 +29,20 @@ pub struct Settings<U = ()> {
     #[serde(skip)]
     pub cwd: PathBuf,
 }
+#[derive(Error, Debug)]
+pub enum SettingsError {
+    #[error("writing settings failed: {0}")]
+    Io(#[from] io::Error),
+
+    #[error("serializing settings failed: {0}")]
+    Serialize(#[from] json5::Error),
+}
+
 impl<U: Serialize> Settings<U> {
-    pub fn save(&self) {
-        let config_path = self.cwd.join(CONFIG_NAME);
-        json5::to_string(&self)
-            .map(|json| {
-                std::fs::write(&config_path, json).expect("write json works");
-            })
-            .expect("serde works");
+    pub fn save(&self) -> Result<(), SettingsError> {
+        let json = json5::to_string(&self)?;
+        std::fs::write(self.cwd.join(CONFIG_NAME), json)?;
+        Ok(())
     }
 }
 pub fn load_settings<U: DeserializeOwned + Default>(cwd: &Path) -> Settings<U> {

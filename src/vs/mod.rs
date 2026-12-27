@@ -52,6 +52,14 @@ pub(crate) fn is_cancelled(cancel: &AtomicBool) -> bool {
     cancel.load(Ordering::Relaxed)
 }
 
+/// Step of `download_vs` a progress update belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DownloadStage {
+    /// hashing a cached archive
+    Verifying,
+    Downloading,
+}
+
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Progress {
     pub current_file: String,
@@ -97,7 +105,7 @@ pub fn download_vs<F>(
     mut on_progress: F,
 ) -> Result<PathBuf, DownloadError>
 where
-    F: FnMut(Progress),
+    F: FnMut(DownloadStage, Progress),
 {
     let start_time = Instant::now();
     let temp_dir = env::temp_dir().join(crate::NAME);
@@ -108,7 +116,9 @@ where
     // a cached archive is only used if its hash matches
     let temp_file = temp_dir.join(&download_info.filename);
     if temp_file.exists() {
-        let md5sum = hash_file(&temp_file, cancel, &mut on_progress)?;
+        let md5sum = hash_file(&temp_file, cancel, |progress| {
+            on_progress(DownloadStage::Verifying, progress)
+        })?;
         if md5sum == download_info.md5 {
             log::info!("using cache for {}", download_info.filename);
             return Ok(temp_file);
@@ -132,14 +142,17 @@ where
         .error_for_status()?;
     let bytes_total = resp.content_length().unwrap_or_default();
 
-    on_progress(Progress {
-        current_file: download_info.filename.clone(),
-        files_total: 1,
-        files_written: 0,
-        bytes_total,
-        bytes_written: 0,
-        ..Default::default()
-    });
+    on_progress(
+        DownloadStage::Downloading,
+        Progress {
+            current_file: download_info.filename.clone(),
+            files_total: 1,
+            files_written: 0,
+            bytes_total,
+            bytes_written: 0,
+            ..Default::default()
+        },
+    );
 
     // write to a partial file, so an aborted download is never taken as cached
     let partial_file = temp_dir.join(format!("{}{PARTIAL_SUFFIX}", download_info.filename));
@@ -158,14 +171,17 @@ where
             writer.write_all(&buf[..n])?;
 
             bytes_written += n as u64;
-            on_progress(Progress {
-                current_file: download_info.filename.clone(),
-                files_total: 1,
-                files_written: 0,
-                bytes_total,
-                bytes_written,
-                ..Default::default()
-            });
+            on_progress(
+                DownloadStage::Downloading,
+                Progress {
+                    current_file: download_info.filename.clone(),
+                    files_total: 1,
+                    files_written: 0,
+                    bytes_total,
+                    bytes_written,
+                    ..Default::default()
+                },
+            );
         }
         writer.flush()?;
         Ok(bytes_written)
@@ -181,14 +197,17 @@ where
             }
         })?;
 
-    on_progress(Progress {
-        current_file: format!("DONE {}", download_info.filename),
-        files_total: 1,
-        files_written: 1,
-        bytes_total,
-        bytes_written,
-        ..Default::default()
-    });
+    on_progress(
+        DownloadStage::Downloading,
+        Progress {
+            current_file: format!("DONE {}", download_info.filename),
+            files_total: 1,
+            files_written: 1,
+            bytes_total,
+            bytes_written,
+            ..Default::default()
+        },
+    );
 
     let elapsed_secs = start_time.elapsed().as_secs();
     log::info!("downloaded {} bytes, {} sec", bytes_written, elapsed_secs);
@@ -199,7 +218,7 @@ where
 fn hash_file<F>(
     path: &Path,
     cancel: &AtomicBool,
-    on_progress: &mut F,
+    mut on_progress: F,
 ) -> Result<String, DownloadError>
 where
     F: FnMut(Progress),
@@ -208,7 +227,7 @@ where
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let current_file = format!("checking existing {file_name}");
+    let current_file = file_name;
     let mut file = File::open(path)?;
     let bytes_total = file.metadata()?.len();
     let mut context = md5::Context::new();

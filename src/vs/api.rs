@@ -6,18 +6,16 @@ use rss::Channel;
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::error::Error;
-use std::sync::LazyLock;
 
 const RSS_URL: &str = "https://www.vintagestory.at/blog.html/?rss=1";
 const STABLE_URL: &str = "https://api.vintagestory.at/stable.json";
 const UNSTABLE_URL: &str = "https://api.vintagestory.at/stable-unstable.json";
 
-static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+fn client() -> reqwest::Result<reqwest::Client> {
     reqwest::ClientBuilder::new()
         .user_agent(crate::USER_AGENT)
         .build()
-        .expect("failed to build client")
-});
+}
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct DownloadInfoUrls {
@@ -107,7 +105,7 @@ pub async fn load_versions() -> Result<Downloads, Box<dyn Error>> {
 async fn get_downloads(
     url: &str,
 ) -> Result<IndexMap<String, HashMap<DownloadPlatform, DownloadInfo>>, Box<dyn Error>> {
-    let resp = CLIENT.get(url).send().await?;
+    let resp = client()?.get(url).send().await?;
     let content = resp.text().await?;
 
     Ok(from_str(&content)?)
@@ -148,7 +146,7 @@ impl FeedEntry {
 }
 
 pub async fn load_news_feed() -> Result<Vec<FeedEntry>, Box<dyn Error>> {
-    let resp = CLIENT.get(RSS_URL).send().await?;
+    let resp = client()?.get(RSS_URL).send().await?;
     let bytes = resp.bytes().await?;
 
     let channel = Channel::read_from(&bytes[..])?;

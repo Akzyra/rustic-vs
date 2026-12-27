@@ -125,7 +125,9 @@ impl RusticApp {
 
     fn save(&mut self) {
         self.state.settings.ui.layout = self.layout.clone();
-        self.state.settings.save();
+        if let Err(e) = self.state.settings.save() {
+            log::error!("{e}");
+        }
     }
 }
 
@@ -585,6 +587,7 @@ fn install_progress(ui: &mut Ui, task: &InstallTask) {
         total => progress.bytes_written as f32 / total as f32,
     };
     let stage = match stage {
+        InstallStage::Verifying => "Verifying cached",
         InstallStage::Downloading => "Downloading",
         InstallStage::Unpacking => "Unpacking",
     };

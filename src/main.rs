@@ -48,7 +48,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .chain(fern::log_file("rustic.log")?)
         .apply()?;
 
-    let rt = Builder::new_multi_thread().enable_all().build().unwrap();
+    let rt = Builder::new_multi_thread().enable_all().build()?;
     let _rt = rt.enter();
 
     let cwd = std::env::current_dir()?;
