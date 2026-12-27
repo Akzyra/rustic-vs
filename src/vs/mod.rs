@@ -9,6 +9,7 @@ use std::{env, fs, io};
 use thiserror::Error;
 
 pub mod api;
+pub mod html;
 
 pub mod inno;
 pub mod tar;

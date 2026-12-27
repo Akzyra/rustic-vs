@@ -123,7 +123,11 @@ pub struct FeedEntry {
 impl FeedEntry {
     fn from_rss(item: rss::Item) -> Option<FeedEntry> {
         let title = item.title?;
-        // let description = item.description?.replace("=\"//", "=\"https://");
+        let description = item
+            .description
+            .as_deref()
+            .map(crate::vs::html::to_markdown)
+            .unwrap_or_default();
         let link = item.link?;
         let date = DateTime::parse_from_rfc2822(&item.pub_date?)
             .map(|dt| dt.with_timezone(&Local))
@@ -131,7 +135,7 @@ impl FeedEntry {
 
         Some(FeedEntry {
             title,
-            description: "".to_string(),
+            description,
             date,
             link,
         })

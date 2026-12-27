@@ -27,6 +27,13 @@ tar = "0.4"
 inno = { version = "0.7.0", features = ["extract"] }
 md5 = "0.8.1"
 exe = "0.5"
+eframe = "0.38.1"
+egui_extras = { version = "0.38", features = ["http", "image", "file", "webp"] }
+egui-phosphor = "0.15"
+egui_dock = { version = "0.23", features = ["serde"] }
+htmd = "0.8"
+egui_commonmark = { version = "0.27", features = ["fetch"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif"] }
 
 
 [profile.dev.package."*"]

@@ -1,5 +1,6 @@
 use crate::core::utils::get_folder_size;
 use filenamify::filenamify;
+use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::{
@@ -10,7 +11,7 @@ use thiserror::Error;
 
 const DIR_NAME: &str = "instances";
 const CONFIG_NAME: &str = "instance.json5";
-//const MODS_DIR_NAME: &str = "Mods";
+const MODS_DIR_NAME: &str = "Mods";
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Instance {
@@ -28,6 +29,8 @@ pub struct Instance {
     #[serde(skip)]
     pub size: Option<String>,
 }
+
+pub type Instances = IndexMap<String, Instance>;
 
 #[derive(Error, Debug)]
 pub enum InstanceError {
@@ -115,25 +118,33 @@ impl Instance {
     pub fn reload(&mut self) {
         self.size = get_folder_size(&self.path);
     }
+
+    pub fn mods_path(&self) -> PathBuf {
+        self.path.join(MODS_DIR_NAME)
+    }
+
+    pub fn size(&self) -> &str {
+        self.size.as_deref().unwrap_or("—")
+    }
 }
 
-pub fn load_instances(cwd: &Path) -> Vec<Instance> {
+pub fn load_instances(cwd: &Path) -> Instances {
     let instance_dir = cwd.join(DIR_NAME);
     if let Err(e) = std::fs::create_dir_all(&instance_dir) {
         log::warn!("failed to ensure dir: {}", e);
-        return Vec::new();
+        return IndexMap::new();
     }
 
     match instance_dir.read_dir() {
         Ok(read_dir) => {
-            let instances: Vec<Instance> = read_dir
+            let instances: Instances = read_dir
                 .flatten()
                 .filter(|e| e.file_type().map(|ft| ft.is_dir()).unwrap_or(false))
                 .map(|e| e.file_name())
                 .flat_map(|dir_name| match Instance::load_from_dir(cwd, &dir_name) {
                     Ok(instance) => {
                         log::debug!("loaded `{}`: {}", instance.id, instance.name);
-                        Some(instance)
+                        Some((instance.id.clone(), instance))
                     }
                     Err(e) => {
                         log::error!("loading `{}` failed: {}", dir_name.display(), e);
@@ -146,7 +157,7 @@ pub fn load_instances(cwd: &Path) -> Vec<Instance> {
         }
         Err(e) => {
             log::error!("failed reading dir: {}", e);
-            Vec::new()
+            IndexMap::new()
         }
     }
 }

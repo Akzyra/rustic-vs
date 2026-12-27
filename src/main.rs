@@ -7,6 +7,7 @@ use crate::vs::api::DownloadPlatform;
 use tokio::runtime::Builder;
 
 mod core;
+mod ui;
 mod vs;
 
 static NAME: &str = env!("CARGO_PKG_NAME");
@@ -30,7 +31,7 @@ const PLATFORM: DownloadPlatform = {
     { DownloadPlatform::MacX64 }
 };
 
-fn main() -> Result<(), fern::InitError> {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     fern::Dispatch::new()
         .format(|out, message, record| {
             out.finish(format_args!(
@@ -41,14 +42,8 @@ fn main() -> Result<(), fern::InitError> {
                 message
             ))
         })
-        .level(log::LevelFilter::Debug)
-        .level_for("html5ever", log::LevelFilter::Error)
-        .level_for("style", log::LevelFilter::Error)
-        .level_for("selectors", log::LevelFilter::Error)
-        .level_for("rustls", log::LevelFilter::Error)
-        .level_for("reqwest", log::LevelFilter::Error)
-        .level_for("ureq", log::LevelFilter::Error)
-        .level_for("ureq_proto", log::LevelFilter::Error)
+        .level(log::LevelFilter::Error)
+        .level_for(env!("CARGO_CRATE_NAME"), log::LevelFilter::Trace)
         .chain(std::io::stdout())
         .chain(fern::log_file("rustic.log")?)
         .apply()?;
@@ -56,7 +51,8 @@ fn main() -> Result<(), fern::InitError> {
     let rt = Builder::new_multi_thread().enable_all().build().unwrap();
     let _rt = rt.enter();
 
-    //TODO: write egui UI
+    let cwd = std::env::current_dir()?;
+    ui::run(&cwd)?;
 
     Ok(())
 }

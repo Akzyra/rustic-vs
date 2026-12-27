@@ -1,5 +1,6 @@
 use crate::core::utils::get_folder_size;
 use filenamify::filenamify;
+use indexmap::IndexMap;
 use std::path::PathBuf;
 use std::{
     ffi::{OsStr, OsString},
@@ -28,6 +29,8 @@ pub struct Install {
     pub path: PathBuf,
     size: Option<String>,
 }
+
+pub type Installs = IndexMap<String, Install>;
 
 #[derive(Error, Debug)]
 pub enum InstallError {
@@ -99,6 +102,10 @@ impl Install {
         matches!(self.state, State::Valid { .. })
     }
 
+    pub fn can_launch(&self) -> bool {
+        !matches!(self.state, State::MissingExecutable)
+    }
+
     pub fn game_version(&self) -> &str {
         match self.state {
             State::Valid {
@@ -157,23 +164,23 @@ fn get_game_version(path: &Path) -> Option<String> {
         })
 }
 
-pub fn load_installs(cwd: &Path) -> Vec<Install> {
+pub fn load_installs(cwd: &Path) -> Installs {
     let install_dir = cwd.join(DIR_NAME);
     if let Err(e) = std::fs::create_dir_all(&install_dir) {
         log::warn!("failed to ensure dir: {}", e);
-        return Vec::new();
+        return IndexMap::new();
     }
 
     match install_dir.read_dir() {
         Ok(read_dir) => {
-            let installs: Vec<Install> = read_dir
+            let installs: Installs = read_dir
                 .flatten()
                 .filter(|e| e.file_type().map(|ft| ft.is_dir()).unwrap_or(false))
                 .map(|e| e.file_name())
                 .filter_map(|dir_name| match Install::load_from_dir(cwd, &dir_name) {
                     Ok(install) => {
                         log::debug!("loaded `{}`", install.id);
-                        Some(install)
+                        Some((install.id.clone(), install))
                     }
                     Err(e) => {
                         log::error!("loading `{}` failed: {}", dir_name.display(), e);
@@ -186,7 +193,7 @@ pub fn load_installs(cwd: &Path) -> Vec<Install> {
         }
         Err(e) => {
             log::error!("failed reading dir: {}", e);
-            Vec::new()
+            IndexMap::new()
         }
     }
 }
