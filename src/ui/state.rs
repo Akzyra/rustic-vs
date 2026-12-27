@@ -34,6 +34,13 @@ pub struct ErrorEntry {
     pub message: String,
 }
 
+/// Case-insensitive order for names and ids in tables, ties by exact text.
+pub fn cmp_names(a: &str, b: &str) -> std::cmp::Ordering {
+    a.to_lowercase()
+        .cmp(&b.to_lowercase())
+        .then_with(|| a.cmp(b))
+}
+
 pub const TABS: &[Tab] = &[Tab::Instances, Tab::Installs, Tab::News, Tab::Settings];
 
 /// Missing or invalid fields use their defaults, see [`lenient`].
@@ -444,21 +451,42 @@ impl AppState {
             .and_then(|id| self.instances.get(id))
     }
 
-    /// Selected instance, falls back to the active one, then the first by name.
-    pub fn selected_instance(&self) -> Option<&Instance> {
-        self.selected_instance
+    /// Selected instance, `None` while `visible` hides it.
+    /// Without a selection: the active one, then the first by name, both only if visible.
+    pub fn selected_instance(&self, visible: impl Fn(&Instance) -> bool) -> Option<&Instance> {
+        match self
+            .selected_instance
             .as_ref()
             .and_then(|id| self.instances.get(id))
-            .or_else(|| self.active())
-            .or_else(|| self.instances.values().min_by(|a, b| a.name.cmp(&b.name)))
+        {
+            Some(instance) => Some(instance).filter(|instance| visible(instance)),
+            None => self
+                .active()
+                .filter(|instance| visible(instance))
+                .or_else(|| {
+                    self.instances
+                        .values()
+                        .filter(|instance| visible(instance))
+                        .min_by(|a, b| cmp_names(&a.name, &b.name))
+                }),
+        }
     }
 
-    /// Selected install, falls back to the first by id.
-    pub fn selected_install(&self) -> Option<&Install> {
-        self.selected_install
+    /// Selected install, `None` while `visible` hides it.
+    /// Without a selection: the first visible by id.
+    pub fn selected_install(&self, visible: impl Fn(&Install) -> bool) -> Option<&Install> {
+        match self
+            .selected_install
             .as_ref()
             .and_then(|id| self.installs.get(id))
-            .or_else(|| self.installs.values().min_by(|a, b| a.id.cmp(&b.id)))
+        {
+            Some(install) => Some(install).filter(|install| visible(install)),
+            None => self
+                .installs
+                .values()
+                .filter(|install| visible(install))
+                .min_by(|a, b| cmp_names(&a.id, &b.id)),
+        }
     }
 
     pub fn install_of(&self, instance: &Instance) -> Option<&Install> {

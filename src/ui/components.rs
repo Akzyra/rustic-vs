@@ -44,19 +44,34 @@ pub fn open_target(target: impl AsRef<std::ffi::OsStr>, actions: &mut Vec<Action
     }
 }
 
-/// Button that opens `path` in the system file browser, disabled if it does not exist.
+/// What [`open_button`] does when its folder does not exist.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum IfMissing {
+    Disable,
+    Create,
+}
+
+/// Button that opens the folder `path` in the system file browser, disabled without a path.
+/// A missing folder disables it or is created on click, see [`IfMissing`].
 pub fn open_button(
     ui: &mut Ui,
     label: &str,
     path: Option<&Path>,
+    if_missing: IfMissing,
     actions: &mut Vec<Action>,
 ) -> Response {
-    let path = path.filter(|path| path.exists());
+    let path = path.filter(|path| if_missing == IfMissing::Create || path.exists());
     let response = ui.add_enabled(path.is_some(), Button::new(label));
     if response.clicked()
         && let Some(path) = path
     {
-        open_target(path, actions);
+        match std::fs::create_dir_all(path) {
+            Ok(()) => open_target(path, actions),
+            Err(e) => actions.push(Action::ReportError(format!(
+                "creating `{}` failed: {e}",
+                path.display()
+            ))),
+        }
     }
     response
 }

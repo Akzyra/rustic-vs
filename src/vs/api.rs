@@ -65,14 +65,23 @@ impl Downloads {
         }
     }
 
-    /// Version and download info flagged as latest by the API.
+    /// Newest stable version by semver, the API order and `latest` flag are unreliable.
+    /// Falls back to the flagged, then the first entry if no version parses.
     pub fn get_latest_info(&self, platform: DownloadPlatform) -> Option<(String, DownloadInfo)> {
-        self.unstable.iter().find_map(|(version, inner_map)| {
-            inner_map
+        let infos = || {
+            self.stable
                 .iter()
-                .find(|(p, info)| **p == platform && info.latest.is_positive())
-                .map(|(_, info)| (version.clone(), info.clone()))
-        })
+                .filter_map(|(version, platforms)| Some((version, platforms.get(&platform)?)))
+        };
+        infos()
+            .filter_map(|(version, info)| {
+                Some((semver::Version::parse(version).ok()?, version, info))
+            })
+            .max_by(|(a, ..), (b, ..)| a.cmp(b))
+            .map(|(_, version, info)| (version, info))
+            .or_else(|| infos().find(|(_, info)| info.latest.is_positive()))
+            .or_else(|| infos().next())
+            .map(|(version, info)| (version.clone(), info.clone()))
     }
 
     pub fn get_info(

@@ -6,8 +6,8 @@ use crate::core::instance::{BROKEN_CONFIG_NAME, Instance};
 use crate::core::settings::{THEMES, Theme};
 use crate::core::utils::ensure_data_dirs;
 use components::{
-    delete_button, game_version, icon_text, install_label, install_status, instance_install_label,
-    open_button, open_target, path_link, play_button, scale_ui,
+    IfMissing, delete_button, game_version, icon_text, install_label, install_status,
+    instance_install_label, open_button, open_target, path_link, play_button, scale_ui,
 };
 use eframe::egui::collapsing_header::CollapsingState;
 use eframe::egui::{self, Align, Layout, RichText, Ui, WidgetText};
@@ -16,7 +16,7 @@ use egui_dock::{DockArea, DockState, TabViewer};
 use egui_extras::{Column, TableBuilder};
 use egui_phosphor::regular as icon;
 use state::{
-    Action, AppState, Fetch, InstallStage, InstallTask, InstanceDraft, NewsFeed, Tab,
+    Action, AppState, Fetch, InstallStage, InstallTask, InstanceDraft, NewsFeed, Tab, cmp_names,
     default_layout,
 };
 use std::path::Path;
@@ -353,16 +353,19 @@ fn toolbar(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action>) {
                 actions.push(Action::Refresh);
             }
             ui.separator();
+            // the game creates Mods on first start, users add mods before that
             open_button(
                 ui,
                 &icon_text(icon::FOLDER_OPEN, "Mods"),
                 instance.map(Instance::mods_path).as_deref(),
+                IfMissing::Create,
                 actions,
             );
             open_button(
                 ui,
                 &icon_text(icon::FOLDER_OPEN, "Folder"),
                 instance.map(|instance| instance.path.as_path()),
+                IfMissing::Disable,
                 actions,
             );
         });
@@ -485,7 +488,8 @@ fn details_grid(id: &str) -> egui::Grid {
 }
 
 /// Filter field with clear button and an add button, returns the add button.
-fn filter_row(ui: &mut Ui, filter: &mut String) -> egui::Response {
+/// `id` keeps the focus while the details card above it appears or disappears.
+fn filter_row(ui: &mut Ui, id: &str, filter: &mut String) -> egui::Response {
     ui.horizontal(|ui| {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let add = ui.button(icon_text(icon::PLUS, "Add"));
@@ -506,6 +510,7 @@ fn filter_row(ui: &mut Ui, filter: &mut String) -> egui::Response {
                 }
                 ui.add(
                     egui::TextEdit::singleline(filter)
+                        .id(egui::Id::unique(id))
                         .hint_text("filter by name")
                         .desired_width(f32::INFINITY),
                 );
@@ -585,8 +590,15 @@ fn installs(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action>, tab: &mut 
     }
 }
 
+/// Case-insensitive name filter of the tables, `filter` is lowercase.
+fn matches_filter(name: &str, filter: &str) -> bool {
+    name.to_lowercase().contains(filter)
+}
+
 fn install_list(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action>, tab: &mut InstallsTab) {
-    let selected = state.selected_install();
+    // the card is hidden while the filter hides its row
+    let filter = tab.filter.to_lowercase();
+    let selected = state.selected_install(|install| matches_filter(&install.id, &filter));
     if let Some(install) = selected {
         details_panel(ui, "install_details", |ui| {
             install_details(ui, state, install, actions)
@@ -595,7 +607,7 @@ fn install_list(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action>, tab: &
     egui::CentralPanel::default()
         .frame(egui::Frame::NONE)
         .show(ui, |ui| {
-            if filter_row(ui, &mut tab.filter).clicked() {
+            if filter_row(ui, "install_filter", &mut tab.filter).clicked() {
                 tab.view = InstallsView::Add(AddInstallDraft::default());
             }
             install_table(ui, state, selected, &tab.filter, actions);
@@ -800,9 +812,9 @@ fn install_table(
     let mut installs: Vec<&Install> = state
         .installs
         .values()
-        .filter(|install| install.id.to_lowercase().contains(&filter))
+        .filter(|install| matches_filter(&install.id, &filter))
         .collect();
-    installs.sort_by(|a, b| a.id.cmp(&b.id));
+    installs.sort_by(|a, b| cmp_names(&a.id, &b.id));
     let row_height = ui.spacing().interact_size.y;
     // selectable labels take the click, rows would not get selected
     ui.style_mut().interaction.selectable_labels = false;
@@ -837,8 +849,14 @@ fn install_table(
                 row.col(|ui| {
                     // square icon button
                     ui.spacing_mut().button_padding.x = ui.spacing().button_padding.y;
-                    open_button(ui, icon::FOLDER_OPEN, Some(&install.path), actions)
-                        .on_hover_text("open folder");
+                    open_button(
+                        ui,
+                        icon::FOLDER_OPEN,
+                        Some(&install.path),
+                        IfMissing::Disable,
+                        actions,
+                    )
+                    .on_hover_text("open folder");
                 });
                 if row.response().clicked() {
                     actions.push(Action::SelectInstall(install.id.clone()));
@@ -911,7 +929,10 @@ fn instances(
     draft: &mut InstanceDraft,
     filter: &mut String,
 ) {
-    let selected = state.selected_instance();
+    // the card is hidden while the filter hides its row
+    let filter_lower = filter.to_lowercase();
+    let selected =
+        state.selected_instance(|instance| matches_filter(&instance.name, &filter_lower));
     if let Some(instance) = selected {
         details_panel(ui, "instance_details", |ui| {
             instance_details(ui, state, instance, actions, draft)
@@ -921,7 +942,7 @@ fn instances(
         .frame(egui::Frame::NONE)
         .show(ui, |ui| {
             // TODO: add instance, new or import
-            let _ = filter_row(ui, filter);
+            let _ = filter_row(ui, "instance_filter", filter);
             instance_table(ui, state, selected, filter, actions);
         });
 }
@@ -937,9 +958,9 @@ fn instance_table(
     let mut instances: Vec<&Instance> = state
         .instances
         .values()
-        .filter(|instance| instance.name.to_lowercase().contains(&filter))
+        .filter(|instance| matches_filter(&instance.name, &filter))
         .collect();
-    instances.sort_by(|a, b| a.name.cmp(&b.name));
+    instances.sort_by(|a, b| cmp_names(&a.name, &b.name));
     let active_id = state.active().map(|instance| &instance.id);
     let row_height = ui.spacing().interact_size.y;
     // selectable labels take the click, rows would not get selected
@@ -990,10 +1011,22 @@ fn instance_table(
                 row.col(|ui| {
                     // square icon buttons
                     ui.spacing_mut().button_padding.x = ui.spacing().button_padding.y;
-                    open_button(ui, icon::FOLDER_OPEN, Some(&instance.path), actions)
-                        .on_hover_text("open folder");
-                    open_button(ui, icon::PUZZLE_PIECE, Some(&instance.mods_path()), actions)
-                        .on_hover_text("open mods folder");
+                    open_button(
+                        ui,
+                        icon::FOLDER_OPEN,
+                        Some(&instance.path),
+                        IfMissing::Disable,
+                        actions,
+                    )
+                    .on_hover_text("open folder");
+                    open_button(
+                        ui,
+                        icon::PUZZLE_PIECE,
+                        Some(&instance.mods_path()),
+                        IfMissing::Create,
+                        actions,
+                    )
+                    .on_hover_text("open mods folder");
                 });
                 if row.response().clicked() {
                     actions.push(Action::SelectInstance(instance.id.clone()));
@@ -1105,7 +1138,7 @@ fn instance_details(
 /// Install picker for the draft with the colored status of the picked install.
 fn install_select(ui: &mut Ui, state: &AppState, draft: &mut InstanceDraft) {
     let mut installs: Vec<&String> = state.installs.keys().collect();
-    installs.sort();
+    installs.sort_by(|a, b| cmp_names(a, b));
     egui::ComboBox::from_id_salt("instance_install")
         .selected_text(draft.install_id.as_deref().unwrap_or(NO_INSTALL))
         .show_ui(ui, |ui| {
