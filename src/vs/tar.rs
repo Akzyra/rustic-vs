@@ -1,15 +1,17 @@
-use crate::vs::{Progress, UnpackError};
+use crate::vs::{Progress, UnpackError, is_cancelled};
 use flate2::read::GzDecoder;
 use log;
 use std::fs;
 use std::fs::File;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 use tar::Archive;
 
 pub fn unpack_tar<F>(
     tar_gz_path: &Path,
     out_path: &Path,
+    cancel: &AtomicBool,
     mut on_progress: F,
 ) -> Result<(), UnpackError>
 where
@@ -21,10 +23,7 @@ where
     let tar_gz_file = File::open(tar_gz_path)?;
     let tar = GzDecoder::new(tar_gz_file);
     let mut archive = Archive::new(tar);
-    log::info!(
-        "unpacking file {}",
-        tar_gz_path.file_name().unwrap().display()
-    );
+    log::info!("unpacking file {}", tar_gz_path.display());
 
     on_progress(Progress {
         current_file: "parsing archive...".to_string(),
@@ -54,6 +53,9 @@ where
 
     fs::create_dir_all(out_path)?;
     for entry in archive.entries()? {
+        if is_cancelled(cancel) {
+            return Err(UnpackError::Cancelled);
+        }
         let mut entry = entry?;
 
         // remove "vintagestory" folder from unpack path
@@ -63,7 +65,9 @@ where
         }
 
         let path = out_path.join(&rel_path);
-        fs::create_dir_all(path.parent().expect("missing parent"))?;
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
         entry.unpack(path)?;
 
         let elapsed_secs = start_time.elapsed().as_secs();

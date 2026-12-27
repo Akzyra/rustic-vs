@@ -180,6 +180,8 @@ impl eframe::App for RusticApp {
     }
 
     fn on_exit(&mut self) {
+        // the runtime waits for the task on drop, cancel it so exit does not hang
+        self.state.cancel_install();
         self.save();
     }
 }
@@ -547,9 +549,17 @@ fn add_install_form(
                     version,
                 });
             }
-            back |= ui
-                .add_enabled(!running, egui::Button::new("Cancel"))
-                .clicked();
+            let cancelling = task.is_some_and(InstallTask::is_cancelled);
+            if ui
+                .add_enabled(!cancelling, egui::Button::new("Cancel"))
+                .clicked()
+            {
+                if running {
+                    actions.push(Action::CancelInstall);
+                } else {
+                    back = true;
+                }
+            }
         });
     });
     back
@@ -562,6 +572,11 @@ fn install_progress(ui: &mut Ui, task: &InstallTask) {
             ui.visuals().error_fg_color,
             icon_text(icon::WARNING, &format!("install failed: {e}")),
         );
+        return;
+    }
+    if task.is_cancelled() {
+        ui.label("Cancelling, removing unfinished files...");
+        ui.add(egui::Spinner::new());
         return;
     }
     let (stage, progress) = &*task.progress.borrow();

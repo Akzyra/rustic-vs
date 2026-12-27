@@ -10,6 +10,8 @@ use std::error::Error;
 use std::fmt::Display;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use tokio::sync::watch;
 
@@ -116,6 +118,14 @@ pub struct InstallTask {
     /// latest progress, the callbacks overwrite it
     pub progress: watch::Receiver<(InstallStage, Progress)>,
     pub result: Fetch<()>,
+    /// set to stop download or unpack, the task cleans up before it ends
+    pub cancel: Arc<AtomicBool>,
+}
+
+impl InstallTask {
+    pub fn is_cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed)
+    }
 }
 
 /// Editable copy of the selected instance, owned by the UI.
@@ -150,6 +160,7 @@ pub enum Action {
         id: String,
         version: String,
     },
+    CancelInstall,
     SaveInstance {
         id: String,
         name: String,
@@ -204,6 +215,7 @@ impl AppState {
             Action::SelectInstall(id) => self.selected_install = Some(id),
             Action::Launch(id) => self.launch(&id),
             Action::DownloadInstall { id, version } => self.download_install(id, version),
+            Action::CancelInstall => self.cancel_install(),
             Action::DeleteInstall(id) => {
                 if let Some(install) = self.installs.get(&id) {
                     match std::fs::remove_dir_all(&install.path) {
@@ -247,10 +259,15 @@ impl AppState {
         self.versions.poll();
         if let Some(task) = &mut self.install_task {
             task.result.poll();
-            if let Fetch::Loaded(()) = task.result {
-                self.selected_install = Some(task.id.clone());
-                self.install_task = None;
-                self.installs = load_installs(&self.cwd);
+            match task.result {
+                Fetch::Loaded(()) => {
+                    self.selected_install = Some(task.id.clone());
+                    self.install_task = None;
+                    self.installs = load_installs(&self.cwd);
+                }
+                // nothing to show for a cancelled task, it already cleaned up
+                Fetch::Failed(_) if task.is_cancelled() => self.install_task = None,
+                _ => {}
             }
         }
     }
@@ -262,24 +279,47 @@ impl AppState {
             _ => None,
         };
         let install = Install::create(&self.cwd, id, Some(version));
-        // TODO: delete the install folder when download or unpack fails
-        // TODO: unpack_inno uses `expect`, a panic only shows as "task stopped", return errors instead
+        let cancel = Arc::new(AtomicBool::new(false));
+        let task_cancel = Arc::clone(&cancel);
         let (tx, rx) = watch::channel((InstallStage::Downloading, Progress::default()));
+        let path = install.path.clone();
         let result = Fetch::spawn_blocking("install", move || -> Result<(), Box<dyn Error>> {
+            // only an install folder created by this task is removed on failure
+            if path.exists() {
+                return Err(format!("install folder {} already exists", path.display()).into());
+            }
             let info = info.ok_or("version not available for this platform")?;
-            let archive = download_vs(&info, |progress| {
+            let installed = download_vs(&info, &task_cancel, |progress| {
                 tx.send_replace((InstallStage::Downloading, progress));
-            })?;
-            unpack_vs(&archive, &install.path, |progress| {
-                tx.send_replace((InstallStage::Unpacking, progress));
-            })?;
-            Ok(())
+            })
+            .map_err(Box::<dyn Error>::from)
+            .and_then(|archive| {
+                unpack_vs(&archive, &path, &task_cancel, |progress| {
+                    tx.send_replace((InstallStage::Unpacking, progress));
+                })
+                .map_err(Box::<dyn Error>::from)
+            });
+            installed.inspect_err(|_| {
+                if path.exists()
+                    && let Err(e) = std::fs::remove_dir_all(&path)
+                {
+                    log::error!("removing unfinished install {} failed: {e}", path.display());
+                }
+            })
         });
         self.install_task = Some(InstallTask {
             id: install.id,
             progress: rx,
             result,
+            cancel,
         });
+    }
+
+    /// Stops a running install task, its result arrives once cleanup is done.
+    pub fn cancel_install(&self) {
+        if let Some(task) = &self.install_task {
+            task.cancel.store(true, Ordering::Relaxed);
+        }
     }
 
     fn launch(&self, id: &str) {

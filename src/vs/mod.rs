@@ -1,9 +1,8 @@
 use crate::vs::api::DownloadInfo;
-use humansize::{BINARY, FormatSizeOptions, Kilo, format_size};
 use std::fs::File;
 use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 use std::{env, fs, io};
 use thiserror::Error;
@@ -13,13 +12,6 @@ pub mod html;
 
 pub mod inno;
 pub mod tar;
-
-// hopefully aligned with what the API uses
-static VS_SIZE_FMT: LazyLock<FormatSizeOptions> = LazyLock::new(|| {
-    FormatSizeOptions::from(BINARY)
-        .units(Kilo::Decimal)
-        .decimal_places(1)
-});
 
 #[derive(Error, Debug)]
 pub enum UnpackError {
@@ -31,6 +23,12 @@ pub enum UnpackError {
 
     #[error("cannot handle {0}")]
     UnsupportedFile(String),
+
+    #[error("unexpected installer: {0}")]
+    UnexpectedInstaller(String),
+
+    #[error("cancelled")]
+    Cancelled,
 }
 
 #[derive(Error, Debug)]
@@ -40,6 +38,18 @@ pub enum DownloadError {
 
     #[error("request failed")]
     Request(#[from] reqwest::Error),
+
+    #[error("cancelled")]
+    Cancelled,
+}
+
+/// Suffix of an unfinished download, renamed to the archive name once complete.
+const PARTIAL_SUFFIX: &str = ".part";
+/// chunk size for downloading and hashing
+const BUFFER_SIZE: usize = 128 * 1024;
+
+pub(crate) fn is_cancelled(cancel: &AtomicBool) -> bool {
+    cancel.load(Ordering::Relaxed)
 }
 
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -53,7 +63,12 @@ pub struct Progress {
     pub speed_bps: u64,
 }
 
-pub fn unpack_vs<F>(archive_path: &Path, out_path: &Path, on_progress: F) -> Result<(), UnpackError>
+pub fn unpack_vs<F>(
+    archive_path: &Path,
+    out_path: &Path,
+    cancel: &AtomicBool,
+    on_progress: F,
+) -> Result<(), UnpackError>
 where
     F: FnMut(Progress),
 {
@@ -65,9 +80,9 @@ where
     };
 
     if file_name.ends_with(".exe") {
-        inno::unpack_inno(archive_path, out_path, on_progress)
+        inno::unpack_inno(archive_path, out_path, cancel, on_progress)
     } else if file_name.ends_with(".tar.gz") {
-        tar::unpack_tar(archive_path, out_path, on_progress)
+        tar::unpack_tar(archive_path, out_path, cancel, on_progress)
     } else {
         Err(UnpackError::UnsupportedFile(format!(
             "extension {:?}",
@@ -78,6 +93,7 @@ where
 
 pub fn download_vs<F>(
     download_info: &DownloadInfo,
+    cancel: &AtomicBool,
     mut on_progress: F,
 ) -> Result<PathBuf, DownloadError>
 where
@@ -89,40 +105,15 @@ where
         fs::create_dir(&temp_dir)?;
     }
 
-    // check if file exists and matches in size and hash
+    // a cached archive is only used if its hash matches
     let temp_file = temp_dir.join(&download_info.filename);
     if temp_file.exists() {
-        let size = temp_file.metadata().map(|m| m.len()).unwrap_or_default();
-        let size_str = format_size(size, *VS_SIZE_FMT);
-
-        if size_str == download_info.filesize {
-            on_progress(Progress {
-                current_file: format!("checking existing {}", download_info.filename),
-                files_total: 1,
-                files_written: 0,
-                bytes_total: size,
-                bytes_written: size / 2, // fake 50% progress for hashing
-                ..Default::default()
-            });
-
-            let digest = md5::compute(fs::read(&temp_file)?);
-            let md5sum = format!("{:x}", digest);
-
-            if md5sum == download_info.md5 {
-                log::info!("using cache for {}", download_info.filename);
-
-                on_progress(Progress {
-                    current_file: format!("DONE {}", download_info.filename),
-                    files_total: 1,
-                    files_written: 1,
-                    bytes_total: size,
-                    bytes_written: size,
-                    ..Default::default()
-                });
-
-                return Ok(temp_file);
-            }
+        let md5sum = hash_file(&temp_file, cancel, &mut on_progress)?;
+        if md5sum == download_info.md5 {
+            log::info!("using cache for {}", download_info.filename);
+            return Ok(temp_file);
         }
+        log::info!("cached {} has a wrong hash", download_info.filename);
     }
 
     log::info!(
@@ -133,8 +124,7 @@ where
 
     let client = reqwest::blocking::Client::builder()
         .user_agent(crate::USER_AGENT)
-        .build()
-        .expect("download client failed");
+        .build()?;
 
     let mut resp = client
         .get(&download_info.urls.cdn)
@@ -151,27 +141,45 @@ where
         ..Default::default()
     });
 
-    let mut writer = BufWriter::new(File::create(&temp_file)?);
-    let mut buf = [0u8; 128 * 1024];
-    let mut bytes_written = 0u64;
+    // write to a partial file, so an aborted download is never taken as cached
+    let partial_file = temp_dir.join(format!("{}{PARTIAL_SUFFIX}", download_info.filename));
+    let streamed = (|| -> Result<u64, DownloadError> {
+        let mut writer = BufWriter::new(File::create(&partial_file)?);
+        let mut buf = vec![0u8; BUFFER_SIZE];
+        let mut bytes_written = 0u64;
+        loop {
+            if is_cancelled(cancel) {
+                return Err(DownloadError::Cancelled);
+            }
+            let n = resp.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            writer.write_all(&buf[..n])?;
 
-    loop {
-        let n = resp.read(&mut buf)?;
-        if n == 0 {
-            break;
+            bytes_written += n as u64;
+            on_progress(Progress {
+                current_file: download_info.filename.clone(),
+                files_total: 1,
+                files_written: 0,
+                bytes_total,
+                bytes_written,
+                ..Default::default()
+            });
         }
-        writer.write_all(&buf[..n])?;
-
-        bytes_written += n as u64;
-        on_progress(Progress {
-            current_file: download_info.filename.clone(),
-            files_total: 1,
-            files_written: 0,
-            bytes_total,
-            bytes_written,
-            ..Default::default()
-        });
-    }
+        writer.flush()?;
+        Ok(bytes_written)
+    })();
+    let bytes_written = streamed
+        .and_then(|bytes_written| {
+            fs::rename(&partial_file, &temp_file)?;
+            Ok(bytes_written)
+        })
+        .inspect_err(|_| {
+            if let Err(e) = fs::remove_file(&partial_file) {
+                log::warn!("removing {} failed: {e}", partial_file.display());
+            }
+        })?;
 
     on_progress(Progress {
         current_file: format!("DONE {}", download_info.filename),
@@ -182,9 +190,48 @@ where
         ..Default::default()
     });
 
-    writer.flush()?;
-
     let elapsed_secs = start_time.elapsed().as_secs();
     log::info!("downloaded {} bytes, {} sec", bytes_written, elapsed_secs);
     Ok(temp_file)
+}
+
+/// MD5 of the file as lowercase hex, read in chunks with progress.
+fn hash_file<F>(
+    path: &Path,
+    cancel: &AtomicBool,
+    on_progress: &mut F,
+) -> Result<String, DownloadError>
+where
+    F: FnMut(Progress),
+{
+    let file_name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let current_file = format!("checking existing {file_name}");
+    let mut file = File::open(path)?;
+    let bytes_total = file.metadata()?.len();
+    let mut context = md5::Context::new();
+    let mut buf = vec![0u8; BUFFER_SIZE];
+    let mut bytes_read = 0u64;
+    loop {
+        if is_cancelled(cancel) {
+            return Err(DownloadError::Cancelled);
+        }
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        context.consume(&buf[..n]);
+        bytes_read += n as u64;
+        on_progress(Progress {
+            current_file: current_file.clone(),
+            files_total: 1,
+            files_written: 0,
+            bytes_total,
+            bytes_written: bytes_read,
+            ..Default::default()
+        });
+    }
+    Ok(format!("{:x}", context.finalize()))
 }

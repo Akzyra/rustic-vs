@@ -1,14 +1,21 @@
-use crate::vs::{Progress, UnpackError};
+use crate::vs::{Progress, UnpackError, is_cancelled};
 use inno::Inno;
 use log;
+use std::fs;
 use std::fs::File;
 use std::path::Path;
+use std::sync::atomic::AtomicBool;
 use std::time::Instant;
-use std::{assert_matches, fs};
+
+const APP_NAME: &str = "Vintage Story";
+const APP_PUBLISHER: &str = "Anego Systems";
+/// destination prefix of files that belong to the game folder
+const APP_DIR_PREFIX: &str = "{app}";
 
 pub fn unpack_inno<F>(
     inno_path: &Path,
     out_path: &Path,
+    cancel: &AtomicBool,
     mut on_progress: F,
 ) -> Result<(), UnpackError>
 where
@@ -18,12 +25,14 @@ where
     let inno_file = File::open(inno_path)?;
     let mut inno = Inno::new(inno_file)?;
     let header = inno.header();
-    log::info!(
-        "unpacking file {}",
-        inno_path.file_name().unwrap().display()
-    );
-    assert_matches!(header.app_name(), Some("Vintage Story"));
-    assert_matches!(header.app_publisher(), Some("Anego Systems"));
+    log::info!("unpacking file {}", inno_path.display());
+    if header.app_name() != Some(APP_NAME) || header.app_publisher() != Some(APP_PUBLISHER) {
+        return Err(UnpackError::UnexpectedInstaller(format!(
+            "{:?} by {:?}",
+            header.app_name(),
+            header.app_publisher()
+        )));
+    }
 
     on_progress(Progress {
         current_file: "parsing archive...".to_string(),
@@ -40,33 +49,42 @@ where
     let mut files_written: u64 = 0;
     let mut bytes_written: u64 = 0;
 
-    inno.filtered_files(|ee| ee.file().destination().unwrap().starts_with("{app}"))
-        .flatten()
-        .for_each(|(ee, bytes)| {
-            let f = ee.file();
-            let fl = ee.file_location();
-            let rel_path_str = f.normalized_destination().expect("normalize failed");
+    let files = inno.filtered_files(|ee| {
+        ee.file()
+            .destination()
+            .is_some_and(|dest| dest.starts_with(APP_DIR_PREFIX))
+    });
+    for file in files {
+        if is_cancelled(cancel) {
+            return Err(UnpackError::Cancelled);
+        }
+        let (ee, bytes) = file?;
+        let rel_path_str = ee.file().normalized_destination().ok_or_else(|| {
+            UnpackError::UnsupportedFile(format!("destination {:?}", ee.file().destination()))
+        })?;
 
-            let path = out_path.join(&rel_path_str);
-            fs::create_dir_all(path.parent().expect("missing parent")).expect("create dir failed");
-            fs::write(&path, &bytes).expect("write failed");
+        let path = out_path.join(&rel_path_str);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(&path, &bytes)?;
 
-            let elapsed_secs = start_time.elapsed().as_secs();
-            let speed_bps = bytes_written.checked_div(elapsed_secs).unwrap_or(0);
+        let elapsed_secs = start_time.elapsed().as_secs();
+        let speed_bps = bytes_written.checked_div(elapsed_secs).unwrap_or(0);
 
-            on_progress(Progress {
-                current_file: rel_path_str,
-                files_total,
-                files_written,
-                bytes_total,
-                bytes_written,
-                elapsed_secs,
-                speed_bps,
-            });
-
-            bytes_written += fl.file().size();
-            files_written += 1;
+        on_progress(Progress {
+            current_file: rel_path_str,
+            files_total,
+            files_written,
+            bytes_total,
+            bytes_written,
+            elapsed_secs,
+            speed_bps,
         });
+
+        bytes_written += ee.file_location().file().size();
+        files_written += 1;
+    }
 
     let elapsed_secs = start_time.elapsed().as_secs();
     let speed_bps = bytes_written.checked_div(elapsed_secs).unwrap_or(0);
