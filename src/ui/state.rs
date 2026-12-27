@@ -1,11 +1,11 @@
 use crate::core::install::{Install, Installs, load_installs};
 use crate::core::instance::{BROKEN_CONFIG_NAME, Instance, Instances, load_instances};
-use crate::core::settings::{Settings, Theme, load_settings};
+use crate::core::settings::{Settings, Theme, lenient, load_settings, or_default};
 use crate::core::utils::{get_folder_size, launch_game};
 use crate::vs::api::{Downloads, FeedEntry, load_news_feed, load_versions};
 use crate::vs::{DownloadStage, Progress, cache_dir, clear_cache, download_vs, unpack_vs};
 use egui_dock::DockState;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::error::Error;
 use std::fmt::Display;
 use std::io;
@@ -36,12 +36,21 @@ pub struct ErrorEntry {
 
 pub const TABS: &[Tab] = &[Tab::Instances, Tab::Installs, Tab::News, Tab::Settings];
 
+/// Missing or invalid fields use their defaults, see [`lenient`].
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UiSettings {
+    /// format may change with `egui_dock` updates
+    #[serde(deserialize_with = "layout_or_default")]
     pub layout: DockState<Tab>,
+    #[serde(deserialize_with = "or_default")]
     pub window_size: Option<[f32; 2]>,
+    #[serde(deserialize_with = "or_default")]
     pub window_maximized: bool,
+}
+
+fn layout_or_default<'de, D: Deserializer<'de>>(d: D) -> Result<DockState<Tab>, D::Error> {
+    Ok(lenient(d)?.unwrap_or_else(default_layout))
 }
 
 impl Default for UiSettings {
@@ -457,5 +466,40 @@ impl AppState {
             .install_id
             .as_ref()
             .and_then(|id| self.installs.get(id))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use log::LevelFilter;
+
+    #[test]
+    fn invalid_settings_fields_fall_back_alone() {
+        let json = r#"{
+            theme: "Purple",
+            active_instance: "keep-me",
+            log_level: "Debug",
+            ui: { layout: { surfaces: "nope" }, window_size: [900, 600], window_maximized: true },
+        }"#;
+        let settings: Settings<UiSettings> = json5::from_str(json).expect("lenient parse");
+        assert_eq!(settings.theme, Theme::default());
+        assert_eq!(settings.active_instance.as_deref(), Some("keep-me"));
+        assert_eq!(settings.log_level, LevelFilter::Debug);
+        assert_eq!(settings.ui.window_size, Some([900.0, 600.0]));
+        assert!(settings.ui.window_maximized);
+        assert_eq!(settings.ui.layout.iter_all_tabs().count(), TABS.len());
+    }
+
+    #[test]
+    fn saved_settings_load_unchanged() {
+        let mut saved: Settings<UiSettings> = json5::from_str("{}").expect("empty parse");
+        saved.theme = Theme::Dark;
+        saved.active_instance = Some("a".to_string());
+        let json = json5::to_string(&saved).expect("serialize");
+        let loaded: Settings<UiSettings> = json5::from_str(&json).expect("parse");
+        assert_eq!(loaded.theme, Theme::Dark);
+        assert_eq!(loaded.active_instance.as_deref(), Some("a"));
+        assert_eq!(loaded.ui.layout.iter_all_tabs().count(), TABS.len());
     }
 }
