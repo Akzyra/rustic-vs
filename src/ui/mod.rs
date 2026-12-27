@@ -7,7 +7,8 @@ use crate::core::settings::{THEMES, Theme};
 use crate::core::utils::ensure_data_dirs;
 use components::{
     IfMissing, delete_button, game_version, icon_text, install_label, install_status,
-    instance_install_label, open_button, open_target, path_link, play_button, scale_ui,
+    instance_install_label, open_button, open_target, path_link, play_button, running_marker,
+    scale_ui,
 };
 use eframe::egui::collapsing_header::CollapsingState;
 use eframe::egui::{self, Align, Layout, RichText, Ui, WidgetText};
@@ -16,8 +17,8 @@ use egui_dock::{DockArea, DockState, TabViewer};
 use egui_extras::{Column, TableBuilder};
 use egui_phosphor::regular as icon;
 use state::{
-    Action, AppState, Fetch, InstallStage, InstallTask, InstanceDraft, NewsFeed, Tab, cmp_names,
-    default_layout,
+    Action, AppState, Fetch, InstallStage, InstallTask, InstanceDraft, NewsFeed,
+    RUNNING_SCAN_INTERVAL, Tab, cmp_names, default_layout,
 };
 use std::path::Path;
 use std::time::Duration;
@@ -188,6 +189,8 @@ impl RusticApp {
 impl eframe::App for RusticApp {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.state.poll();
+        // keeps the running state current while idle
+        ui.ctx().request_repaint_after(RUNNING_SCAN_INTERVAL);
         if self.state.is_busy() {
             ui.ctx().request_repaint_after(BACKGROUND_POLL_INTERVAL);
         }
@@ -319,7 +322,8 @@ fn toolbar(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action>) {
         let install = instance.and_then(|instance| state.install_of(instance));
         let can_launch = install.is_some_and(Install::can_launch);
 
-        if play_button(ui, can_launch).clicked()
+        let running = instance.is_some_and(|instance| state.is_running(&instance.id));
+        if play_button(ui, can_launch, running).clicked()
             && let Some(instance) = instance
         {
             actions.push(Action::Launch(instance.id.clone()));
@@ -997,6 +1001,9 @@ fn instance_table(
                 });
                 row.col(|ui| {
                     ui.label(&instance.name);
+                    if state.is_running(&instance.id) {
+                        running_marker(ui);
+                    }
                 });
                 row.col(|ui| {
                     instance_install_label(
@@ -1121,7 +1128,8 @@ fn instance_details(
     });
     ui.horizontal(|ui| {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if play_button(ui, install.is_some_and(Install::can_launch)).clicked() {
+            let can_launch = install.is_some_and(Install::can_launch);
+            if play_button(ui, can_launch, state.is_running(&instance.id)).clicked() {
                 actions.push(Action::Launch(instance.id.clone()));
             }
             if ui

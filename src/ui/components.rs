@@ -26,11 +26,28 @@ pub fn scale_ui(ui: &mut Ui, font_scale: f32, spacing_scale: f32) {
     style.spacing.interact_size *= font_scale;
 }
 
-pub fn play_button(ui: &mut Ui, enabled: bool) -> Response {
-    let text = RichText::new(icon_text(icon::PLAY, "Play"))
+/// Play button, shows "Running" and is disabled while the instance runs.
+pub fn play_button(ui: &mut Ui, can_launch: bool, running: bool) -> Response {
+    let (icon, label) = if running {
+        (icon::GAME_CONTROLLER, "Running")
+    } else {
+        (icon::PLAY, "Play")
+    };
+    let text = RichText::new(icon_text(icon, label))
         .strong()
         .color(PLAY_TEXT);
-    ui.add_enabled(enabled, Button::new(text).fill(PLAY_FILL))
+    let response = ui.add_enabled(can_launch && !running, Button::new(text).fill(PLAY_FILL));
+    if running {
+        response.on_disabled_hover_text("the game of this instance is already running")
+    } else {
+        response
+    }
+}
+
+/// Marker for an instance whose game is running.
+pub fn running_marker(ui: &mut Ui) {
+    ui.colored_label(PLAY_FILL, icon::GAME_CONTROLLER)
+        .on_hover_text("running");
 }
 
 /// Opens `target` (path or URL) with the system default app, a failure is reported.

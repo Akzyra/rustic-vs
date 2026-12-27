@@ -1,11 +1,13 @@
 use crate::core::install::{Install, Installs, load_installs};
 use crate::core::instance::{BROKEN_CONFIG_NAME, Instance, Instances, load_instances};
+use crate::core::running::GameMonitor;
 use crate::core::settings::{Settings, Theme, lenient, load_settings, or_default};
 use crate::core::utils::{get_folder_size, launch_game};
 use crate::vs::api::{Downloads, FeedEntry, load_news_feed, load_versions};
 use crate::vs::{DownloadStage, Progress, cache_dir, clear_cache, download_vs, unpack_vs};
 use egui_dock::DockState;
 use serde::{Deserialize, Deserializer, Serialize};
+use std::collections::HashSet;
 use std::error::Error;
 use std::fmt::Display;
 use std::io;
@@ -13,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::watch;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -25,6 +27,8 @@ pub enum Tab {
 }
 
 const SECS_PER_DAY: u64 = 24 * 60 * 60;
+/// how often running games are looked up, the UI repaints at least this often
+pub const RUNNING_SCAN_INTERVAL: Duration = Duration::from_secs(2);
 /// errors kept for the status bar, older ones are dropped
 const MAX_ERRORS: usize = 20;
 
@@ -225,6 +229,11 @@ pub struct AppState {
     pub selected_install: Option<String>,
     /// id of the instance shown in the details panel, not persisted
     pub selected_instance: Option<String>,
+    /// ids of instances with a running game, also games not launched by this app
+    pub running: HashSet<String>,
+    /// `None` if the process list is not available, running games are not shown then
+    game_monitor: Option<GameMonitor>,
+    last_running_scan: Option<Instant>,
 }
 
 impl AppState {
@@ -232,7 +241,8 @@ impl AppState {
         let settings: Settings<UiSettings> = load_settings(cwd);
         // before loading the rest, so its logs use the configured level
         log::set_max_level(settings.log_level);
-        Self {
+        let game_monitor = GameMonitor::new();
+        let mut state = Self {
             cwd: cwd.to_owned(),
             settings,
             installs: load_installs(cwd),
@@ -244,7 +254,41 @@ impl AppState {
             cache_size: get_folder_size(&cache_dir()),
             selected_install: None,
             selected_instance: None,
+            running: HashSet::new(),
+            game_monitor: None,
+            last_running_scan: None,
+        };
+        match game_monitor {
+            Ok(monitor) => state.game_monitor = Some(monitor),
+            Err(e) => state.report_error(format!("running games cannot be detected: {e}")),
         }
+        state.scan_running();
+        state
+    }
+
+    /// Updates [`Self::running`] from the process list.
+    fn scan_running(&mut self) {
+        let Some(monitor) = &mut self.game_monitor else {
+            return;
+        };
+        let data_paths = monitor.running_data_paths();
+        let running: HashSet<String> = self
+            .instances
+            .values()
+            .filter(|instance| {
+                std::fs::canonicalize(&instance.path).is_ok_and(|path| data_paths.contains(&path))
+            })
+            .map(|instance| instance.id.clone())
+            .collect();
+        if running != self.running {
+            log::info!("running instances: {running:?}");
+            self.running = running;
+        }
+        self.last_running_scan = Some(Instant::now());
+    }
+
+    pub fn is_running(&self, id: &str) -> bool {
+        self.running.contains(id)
     }
 
     pub fn apply(&mut self, action: Action) {
@@ -333,6 +377,12 @@ impl AppState {
     pub fn poll(&mut self) {
         self.news.poll();
         self.versions.poll();
+        if self
+            .last_running_scan
+            .is_none_or(|scan| scan.elapsed() >= RUNNING_SCAN_INTERVAL)
+        {
+            self.scan_running();
+        }
         let Some(task) = &mut self.install_task else {
             return;
         };
@@ -426,6 +476,11 @@ impl AppState {
     }
 
     fn launch(&mut self, id: &str) {
+        // two games on one data folder would overwrite each other's files
+        if self.is_running(id) {
+            self.report_error(format!("`{id}` is already running"));
+            return;
+        }
         let result = self
             .instances
             .get(id)
@@ -433,7 +488,11 @@ impl AppState {
             .ok_or_else(|| io::Error::other("missing instance or install"))
             .and_then(|(instance, install)| launch_game(&install.path, &instance.path));
         match result {
-            Ok(pid) => log::info!("launched `{id}` (pid {pid})"),
+            Ok(pid) => {
+                log::info!("launched `{id}` (pid {pid})");
+                // until the next scan sees the process
+                self.running.insert(id.to_string());
+            }
             Err(e) => self.report_error(format!("launching `{id}` failed: {e}")),
         }
     }
