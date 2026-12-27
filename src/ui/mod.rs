@@ -325,12 +325,20 @@ fn toolbar(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action>) {
             actions.push(Action::Launch(instance.id.clone()));
         }
 
-        ui.strong(instance.map_or("no instance", |instance| instance.name.as_str()));
-        instance_install_label(
-            ui,
-            instance.and_then(|instance| instance.install_id.as_deref()),
-            install,
-        );
+        if let Some(instance) = instance {
+            ui.strong(&instance.name);
+            instance_install_label(ui, instance.install_id.as_deref(), install);
+        } else {
+            let label = egui::Label::new(RichText::new("no active instance").italics().weak())
+                .sense(egui::Sense::click());
+            if ui
+                .add(label)
+                .on_hover_text("set one in the Instances tab")
+                .clicked()
+            {
+                actions.push(Action::FocusTab(Tab::Instances));
+            }
+        }
 
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             // a refresh would list the half-unpacked install
