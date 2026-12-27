@@ -149,7 +149,6 @@ pub enum Action {
     DownloadInstall {
         id: String,
         version: String,
-        unstable: bool,
     },
     SaveInstance {
         id: String,
@@ -204,11 +203,7 @@ impl AppState {
             Action::SelectInstance(id) => self.selected_instance = Some(id),
             Action::SelectInstall(id) => self.selected_install = Some(id),
             Action::Launch(id) => self.launch(&id),
-            Action::DownloadInstall {
-                id,
-                version,
-                unstable,
-            } => self.download_install(id, version, unstable),
+            Action::DownloadInstall { id, version } => self.download_install(id, version),
             Action::DeleteInstall(id) => {
                 if let Some(install) = self.installs.get(&id) {
                     match std::fs::remove_dir_all(&install.path) {
@@ -260,9 +255,10 @@ impl AppState {
         }
     }
 
-    fn download_install(&mut self, id: String, version: String, unstable: bool) {
+    fn download_install(&mut self, id: String, version: String) {
         let info = match &self.versions {
-            Fetch::Loaded(downloads) => downloads.get_info(unstable, &version, crate::PLATFORM),
+            // the unstable list also contains all stable versions
+            Fetch::Loaded(downloads) => downloads.get_info(true, &version, crate::PLATFORM),
             _ => None,
         };
         let install = Install::create(&self.cwd, id, Some(version));

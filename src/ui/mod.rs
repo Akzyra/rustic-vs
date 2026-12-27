@@ -491,16 +491,14 @@ fn add_install_form(
     }
     let running = task.is_some_and(|task| task.result.is_loading());
 
-    // "latest" resolves to the newest listed version
-    let version = match &state.versions {
-        Fetch::Loaded(downloads) => draft.version.clone().or_else(|| {
-            downloads
-                .get_versions(draft.show_unstable)
-                .into_iter()
-                .next()
-        }),
+    // "latest" resolves to the version the API flags as latest
+    let latest = match &state.versions {
+        Fetch::Loaded(downloads) => downloads
+            .get_latest_info(crate::PLATFORM)
+            .map(|(version, _)| version),
         _ => None,
     };
+    let version = draft.version.clone().or_else(|| latest.clone());
     if draft.auto_id
         && let Some(version) = &version
     {
@@ -526,7 +524,7 @@ fn add_install_form(
     });
     ui.separator();
     ui.add_enabled_ui(!running, |ui| {
-        add_install_inputs(ui, state, actions, draft, id_error)
+        add_install_inputs(ui, state, actions, draft, id_error, latest.as_deref())
     });
     if let Some(task) = task {
         install_progress(ui, task);
@@ -547,7 +545,6 @@ fn add_install_form(
                 actions.push(Action::DownloadInstall {
                     id: draft.id.trim().to_string(),
                     version,
-                    unstable: draft.show_unstable,
                 });
             }
             back |= ui
@@ -595,7 +592,11 @@ fn add_install_inputs(
     actions: &mut Vec<Action>,
     draft: &mut AddInstallDraft,
     id_error: Option<&str>,
+    latest: Option<&str>,
 ) {
+    let latest_text = latest.map_or(LATEST_VERSION.to_string(), |latest| {
+        format!("{LATEST_VERSION} ({latest})")
+    });
     details_grid("add_install_grid").show(ui, |ui| {
         detail_key(ui, "Install ID");
         let id_input = ui.add(
@@ -630,9 +631,9 @@ fn add_install_inputs(
                 }
                 Fetch::Loaded(downloads) => {
                     egui::ComboBox::from_id_salt("add_install_version")
-                        .selected_text(draft.version.as_deref().unwrap_or(LATEST_VERSION))
+                        .selected_text(draft.version.as_deref().unwrap_or(&latest_text))
                         .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut draft.version, None, LATEST_VERSION);
+                            ui.selectable_value(&mut draft.version, None, &latest_text);
                             downloads
                                 .get_versions(draft.show_unstable)
                                 .into_iter()

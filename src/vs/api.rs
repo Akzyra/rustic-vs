@@ -67,12 +67,13 @@ impl Downloads {
         }
     }
 
-    pub fn get_latest_info(&self, platform: DownloadPlatform) -> Option<DownloadInfo> {
-        self.unstable.values().find_map(|inner_map| {
+    /// Version and download info flagged as latest by the API.
+    pub fn get_latest_info(&self, platform: DownloadPlatform) -> Option<(String, DownloadInfo)> {
+        self.unstable.iter().find_map(|(version, inner_map)| {
             inner_map
                 .iter()
                 .find(|(p, info)| **p == platform && info.latest.is_positive())
-                .map(|(_, info)| info.clone())
+                .map(|(_, info)| (version.clone(), info.clone()))
         })
     }
 

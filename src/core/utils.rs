@@ -13,8 +13,7 @@ pub fn launch_game(game_path: &Path, data_path: &Path) -> std::io::Result<u32> {
     // TODO: exe detection, linux
     let exe_path = game_path.join(crate::core::install::GAME_EXE);
     let mut cmd = Command::new(exe_path);
-    cmd
-        .stdin(Stdio::null())
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         // setup
