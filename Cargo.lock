@@ -4039,6 +4039,7 @@ dependencies = [
  "log",
  "md5",
  "open",
+ "pulldown-cmark",
  "reqwest",
  "rss",
  "serde",

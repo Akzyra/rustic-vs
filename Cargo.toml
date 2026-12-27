@@ -34,6 +34,7 @@ egui_dock = { version = "0.23", features = ["serde"] }
 htmd = "0.8"
 egui_commonmark = { version = "0.27", features = ["fetch"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif"] }
+pulldown-cmark = { version = "0.13", default-features = false }
 
 
 [profile.dev.package."*"]

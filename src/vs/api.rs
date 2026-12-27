@@ -116,6 +116,8 @@ async fn get_downloads(
 pub struct FeedEntry {
     pub title: String,
     pub description: String,
+    /// image urls in `description`
+    pub images: Vec<String>,
     pub date: DateTime<Local>,
     pub link: String,
 }
@@ -128,6 +130,7 @@ impl FeedEntry {
             .as_deref()
             .map(crate::vs::html::to_markdown)
             .unwrap_or_default();
+        let images = crate::vs::html::image_urls(&description);
         let link = item.link?;
         let date = DateTime::parse_from_rfc2822(&item.pub_date?)
             .map(|dt| dt.with_timezone(&Local))
@@ -136,6 +139,7 @@ impl FeedEntry {
         Some(FeedEntry {
             title,
             description,
+            images,
             date,
             link,
         })

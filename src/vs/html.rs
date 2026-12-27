@@ -3,6 +3,7 @@
 use htmd::HtmlToMarkdown;
 use htmd::element_handler::{Element, HandlerResult, Handlers};
 use htmd::node::{Node, NodeType};
+use pulldown_cmark::{Event, Parser, Tag};
 use std::sync::LazyLock;
 
 const YOUTUBE_EMBED: &str = "/embed/";
@@ -30,6 +31,15 @@ pub fn to_markdown(html: &str) -> String {
             log::error!("html to markdown failed: {e}");
             String::new()
         })
+}
+
+pub fn image_urls(markdown: &str) -> Vec<String> {
+    Parser::new(markdown)
+        .filter_map(|event| match event {
+            Event::Start(Tag::Image { dest_url, .. }) => Some(dest_url.into_string()),
+            _ => None,
+        })
+        .collect()
 }
 
 /// `//host/path` urls only work in browsers, use https.
@@ -144,6 +154,17 @@ mod tests {
             r#"<a href="https://example.com/full.png"><img alt="x" src="https://example.com/a.png"></a>"#,
         );
         assert_eq!(md.trim(), "![x](https://example.com/a.png)");
+    }
+
+    #[test]
+    fn collects_image_urls() {
+        let md = to_markdown(
+            r#"<p><img src="https://example.com/a.png"> text <img src="https://example.com/b.gif"></p>"#,
+        );
+        assert_eq!(
+            image_urls(&md),
+            ["https://example.com/a.png", "https://example.com/b.gif"]
+        );
     }
 
     #[test]

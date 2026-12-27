@@ -44,6 +44,9 @@ pub fn run(cwd: &Path) -> eframe::Result {
 
             cc.egui_ctx.set_fonts(fonts);
             egui_extras::install_image_loaders(&cc.egui_ctx);
+            // keep only the GPU texture of loaded images, not the file and decoded pixels
+            cc.egui_ctx
+                .options_mut(|options| options.reduce_texture_memory = true);
             cc.egui_ctx.set_theme(egui_theme(&state.settings.theme));
             state.apply(Action::LoadNews);
             Ok(Box::new(RusticApp {
@@ -358,7 +361,7 @@ fn news(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action>, markdown: &mut
             entries.iter().for_each(|entry| {
                 let id = ui.make_persistent_id(&entry.link);
                 let mut collapsing = CollapsingState::load_with_default_open(ui.ctx(), id, false);
-                let header = ui.horizontal(|ui| {
+                ui.horizontal(|ui| {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let date = entry.date.format(NEWS_DATE_FORMAT).to_string();
                         if ui.link(date).on_hover_text(&entry.link).clicked()
@@ -371,19 +374,35 @@ fn news(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action>, markdown: &mut
                                 .sense(egui::Sense::click())
                                 .truncate();
                             if ui.add(title).clicked() {
+                                if collapsing.is_open() {
+                                    forget_images(ui.ctx(), &entry.images);
+                                }
                                 collapsing.toggle(ui);
+                                collapsing.store(ui.ctx());
                             }
                         });
                     });
                 });
-                collapsing.show_body_indented(&header.response, ui, |ui| {
-                    CommonMarkViewer::new()
-                        .max_image_width(Some(ui.available_width() as usize))
-                        .show(ui, markdown, &entry.description);
-                });
+                // no close animation, it would draw and reload the forgotten images
+                if collapsing.is_open() {
+                    ui.indent(id, |ui| {
+                        CommonMarkViewer::new()
+                            .max_image_width(Some(ui.available_width() as usize))
+                            .show(ui, markdown, &entry.description);
+                    });
+                }
                 ui.separator();
             });
         });
+}
+
+/// Free the memory of images, they load again when shown.
+fn forget_images(ctx: &egui::Context, urls: &[String]) {
+    urls.iter().for_each(|url| {
+        ctx.forget_image(url);
+        // animated images are loaded per frame
+        ctx.forget_image(&format!("{url}#0"));
+    });
 }
 
 fn settings(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action>) {
