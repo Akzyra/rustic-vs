@@ -26,6 +26,8 @@ const TOOLBAR_SPACING_SCALE: f32 = 1.3;
 const TOOLBAR_MARGIN: egui::Margin = egui::Margin::symmetric(8, 6);
 const TAB_BAR_TOP_PADDING: i8 = 4;
 const TAB_EXTRA_HEIGHT: f32 = 6.0;
+const FILTER_GAP: f32 = 16.0;
+const FILTER_CLEAR_SPACING: f32 = 2.0;
 const DETAILS_KEY_MIN_WIDTH: f32 = 60.0;
 const DETAILS_MARGIN: egui::Margin = egui::Margin::same(4);
 /// instances listed in install details before collapsing the rest
@@ -66,6 +68,8 @@ pub fn run(cwd: &Path) -> eframe::Result {
                 state,
                 markdown: CommonMarkCache::default(),
                 instance_draft: InstanceDraft::default(),
+                install_filter: String::new(),
+                instance_filter: String::new(),
             }))
         }),
     )
@@ -84,6 +88,8 @@ struct RusticApp {
     layout: DockState<Tab>,
     markdown: CommonMarkCache,
     instance_draft: InstanceDraft,
+    install_filter: String,
+    instance_filter: String,
 }
 
 impl RusticApp {
@@ -146,6 +152,8 @@ impl eframe::App for RusticApp {
                             actions: &mut actions,
                             markdown: &mut self.markdown,
                             instance_draft: &mut self.instance_draft,
+                            install_filter: &mut self.install_filter,
+                            instance_filter: &mut self.instance_filter,
                         },
                     );
             });
@@ -187,6 +195,8 @@ struct Tabs<'a> {
     actions: &'a mut Vec<Action>,
     markdown: &'a mut CommonMarkCache,
     instance_draft: &'a mut InstanceDraft,
+    install_filter: &'a mut String,
+    instance_filter: &'a mut String,
 }
 
 impl TabViewer for Tabs<'_> {
@@ -214,8 +224,14 @@ impl TabViewer for Tabs<'_> {
 
     fn ui(&mut self, ui: &mut Ui, tab: &mut Tab) {
         match tab {
-            Tab::Instances => instances(ui, self.state, self.actions, self.instance_draft),
-            Tab::Installs => installs(ui, self.state, self.actions),
+            Tab::Instances => instances(
+                ui,
+                self.state,
+                self.actions,
+                self.instance_draft,
+                self.instance_filter,
+            ),
+            Tab::Installs => installs(ui, self.state, self.actions, self.install_filter),
             Tab::News => news(ui, self.state, self.actions, self.markdown),
             Tab::Settings => settings(ui, self.state, self.actions),
         }
@@ -338,6 +354,39 @@ fn details_grid(id: &str) -> egui::Grid {
         .min_col_width(DETAILS_KEY_MIN_WIDTH)
 }
 
+/// Filter field with clear button and an add button, returns the add button.
+fn filter_row(ui: &mut Ui, filter: &mut String) -> egui::Response {
+    ui.horizontal(|ui| {
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let add = ui.button(icon_text(icon::PLUS, "Add"));
+            ui.add_space(FILTER_GAP);
+            // filter and its clear button as one group with less spacing
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = FILTER_CLEAR_SPACING;
+                let square = egui::Vec2::splat(ui.spacing().interact_size.y);
+                if ui
+                    .add_enabled(
+                        !filter.is_empty(),
+                        egui::Button::new(icon::X).min_size(square),
+                    )
+                    .on_hover_text("clear filter")
+                    .clicked()
+                {
+                    filter.clear();
+                }
+                ui.add(
+                    egui::TextEdit::singleline(filter)
+                        .hint_text("filter by name")
+                        .desired_width(f32::INFINITY),
+                );
+            });
+            add
+        })
+        .inner
+    })
+    .inner
+}
+
 /// Bordered box below the tab content.
 fn details_panel(ui: &mut Ui, id: &str, add_contents: impl FnOnce(&mut Ui)) {
     egui::Panel::bottom(id)
@@ -355,7 +404,7 @@ fn details_panel(ui: &mut Ui, id: &str, add_contents: impl FnOnce(&mut Ui)) {
         });
 }
 
-fn installs(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action>) {
+fn installs(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action>, filter: &mut String) {
     let selected = state.selected_install();
     if let Some(install) = selected {
         details_panel(ui, "install_details", |ui| {
@@ -364,16 +413,26 @@ fn installs(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action>) {
     }
     egui::CentralPanel::default()
         .frame(egui::Frame::NONE)
-        .show(ui, |ui| install_table(ui, state, selected, actions));
+        .show(ui, |ui| {
+            // TODO: add install, download or import
+            let _ = filter_row(ui, filter);
+            install_table(ui, state, selected, filter, actions);
+        });
 }
 
 fn install_table(
     ui: &mut Ui,
     state: &AppState,
     selected: Option<&Install>,
+    filter: &str,
     actions: &mut Vec<Action>,
 ) {
-    let mut installs: Vec<&Install> = state.installs.values().collect();
+    let filter = filter.to_lowercase();
+    let mut installs: Vec<&Install> = state
+        .installs
+        .values()
+        .filter(|install| install.id.to_lowercase().contains(&filter))
+        .collect();
     installs.sort_by(|a, b| a.id.cmp(&b.id));
     let row_height = ui.spacing().interact_size.y;
     // selectable labels take the click, rows would not get selected
@@ -475,7 +534,13 @@ fn install_details(ui: &mut Ui, state: &AppState, install: &Install) {
     });
 }
 
-fn instances(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action>, draft: &mut InstanceDraft) {
+fn instances(
+    ui: &mut Ui,
+    state: &AppState,
+    actions: &mut Vec<Action>,
+    draft: &mut InstanceDraft,
+    filter: &mut String,
+) {
     let selected = state.selected_instance();
     if let Some(instance) = selected {
         details_panel(ui, "instance_details", |ui| {
@@ -484,16 +549,26 @@ fn instances(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action>, draft: &m
     }
     egui::CentralPanel::default()
         .frame(egui::Frame::NONE)
-        .show(ui, |ui| instance_table(ui, state, selected, actions));
+        .show(ui, |ui| {
+            // TODO: add instance, new or import
+            let _ = filter_row(ui, filter);
+            instance_table(ui, state, selected, filter, actions);
+        });
 }
 
 fn instance_table(
     ui: &mut Ui,
     state: &AppState,
     selected: Option<&Instance>,
+    filter: &str,
     actions: &mut Vec<Action>,
 ) {
-    let mut instances: Vec<&Instance> = state.instances.values().collect();
+    let filter = filter.to_lowercase();
+    let mut instances: Vec<&Instance> = state
+        .instances
+        .values()
+        .filter(|instance| instance.name.to_lowercase().contains(&filter))
+        .collect();
     instances.sort_by(|a, b| a.name.cmp(&b.name));
     let active_id = state.active().map(|instance| &instance.id);
     let row_height = ui.spacing().interact_size.y;
