@@ -4,6 +4,7 @@ mod state;
 use crate::core::install::Install;
 use crate::core::instance::Instance;
 use crate::core::settings::{THEMES, Theme};
+use crate::core::utils::ensure_data_dirs;
 use components::{
     delete_button, game_version, icon_text, install_label, install_status, instance_install_label,
     open_button, path_link, play_button, scale_ui,
@@ -42,9 +43,18 @@ const NEWS_DATE_FORMAT: &str = "%Y-%m-%d";
 const EMPTY_CELL: &str = "\u{2014}";
 const RAM_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
 const BACKGROUND_POLL_INTERVAL: Duration = Duration::from_millis(100);
+const ERROR_WINDOW_SIZE: [f32; 2] = [480.0, 160.0];
 
 pub fn run(cwd: &Path) -> eframe::Result {
     let mut state = AppState::load(cwd);
+    // all data lives next to the app, without write access it cannot work
+    let writable = ensure_data_dirs(cwd)
+        .map_err(|e| e.to_string())
+        .and_then(|()| state.settings.save().map_err(|e| e.to_string()));
+    if let Err(e) = writable {
+        log::error!("cannot write to {}: {e}", cwd.display());
+        return run_startup_error(format!("Cannot write to {}\n\n{e}", cwd.display()));
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size(state.settings.ui.window_size.unwrap_or(WINDOW_SIZE))
@@ -78,6 +88,41 @@ pub fn run(cwd: &Path) -> eframe::Result {
             }))
         }),
     )
+}
+
+/// Shows only an error message, instead of the app.
+fn run_startup_error(message: String) -> eframe::Result {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size(ERROR_WINDOW_SIZE)
+            .with_resizable(false)
+            .with_title(WINDOW_TITLE),
+        ..Default::default()
+    };
+    eframe::run_native(
+        crate::NAME,
+        options,
+        Box::new(|_| Ok(Box::new(StartupError { message }))),
+    )
+}
+
+struct StartupError {
+    message: String,
+}
+
+impl eframe::App for StartupError {
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        egui::CentralPanel::default().show(ui, |ui| {
+            ui.strong("Rustic VS cannot start");
+            ui.separator();
+            ui.label(&self.message);
+            ui.with_layout(Layout::bottom_up(Align::Max), |ui| {
+                if ui.button("Close").clicked() {
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            });
+        });
+    }
 }
 
 fn egui_theme(theme: &Theme) -> egui::Theme {

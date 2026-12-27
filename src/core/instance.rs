@@ -9,7 +9,7 @@ use std::{
 };
 use thiserror::Error;
 
-const DIR_NAME: &str = "instances";
+pub const DIR_NAME: &str = "instances";
 const CONFIG_NAME: &str = "instance.json5";
 const MODS_DIR_NAME: &str = "Mods";
 

@@ -8,7 +8,7 @@ use std::{
 };
 use thiserror::Error;
 
-const DIR_NAME: &str = "installs";
+pub const DIR_NAME: &str = "installs";
 const GAME_DLL: &str = "Vintagestory.dll";
 pub const GAME_EXE: &str = "Vintagestory.exe";
 const ASSETS: &str = "assets";

@@ -1,7 +1,16 @@
+use crate::core::{install, instance};
 use std::{
+    fs, io,
     path::Path,
     process::{Command, Stdio},
 };
+
+/// Creates the folders the app stores its data in.
+pub fn ensure_data_dirs(cwd: &Path) -> io::Result<()> {
+    [install::DIR_NAME, instance::DIR_NAME]
+        .iter()
+        .try_for_each(|dir| fs::create_dir_all(cwd.join(dir)))
+}
 
 pub fn get_folder_size(path: &Path) -> Option<String> {
     fs_extra::dir::get_size(path)
