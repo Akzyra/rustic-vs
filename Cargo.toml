@@ -36,6 +36,8 @@ egui_commonmark = { version = "0.27", features = ["fetch"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif"] }
 pulldown-cmark = { version = "0.13", default-features = false }
 memory-stats = "1.2.0"
+semver = "1.0.28"
+sysinfo = { version = "0.40.5", default-features = false, features = ["system"] }
 
 
 [profile.dev.package."*"]
