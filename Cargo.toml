@@ -40,6 +40,12 @@ semver = "1.0.28"
 sysinfo = { version = "0.40.5", default-features = false, features = ["system"] }
 
 
+# Old VS Linux archives (built with .NET tooling, e.g. 1.19.8) have a NUL-filled size field
+# on the root directory entry, which tar 0.4.47 rejects. Remove once a release includes:
+# https://github.com/composefs/tar-rs/pull/514
+[patch.crates-io]
+tar = { git = "https://github.com/swwind/tar-rs", rev = "b5ad012b6f58515b693ef18eea19c5c4cc0b5ed9" }
+
 [profile.dev.package."*"]
 opt-level = 3
 

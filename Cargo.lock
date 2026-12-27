@@ -4667,8 +4667,7 @@ dependencies = [
 [[package]]
 name = "tar"
 version = "0.4.47"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "371538b942cd836601a670383ddda29bd103594ebfeec5b0aa66e3de8365287c"
+source = "git+https://github.com/swwind/tar-rs?rev=b5ad012b6f58515b693ef18eea19c5c4cc0b5ed9#b5ad012b6f58515b693ef18eea19c5c4cc0b5ed9"
 dependencies = [
  "filetime",
  "libc",

@@ -15,10 +15,10 @@ pub mod tar;
 
 #[derive(Error, Debug)]
 pub enum UnpackError {
-    #[error("file operation failed")]
+    #[error("file operation failed: {0}")]
     Io(#[from] io::Error),
 
-    #[error("inno unpack failed")]
+    #[error("inno unpack failed: {0}")]
     Inno(#[from] ::inno::error::InnoError),
 
     #[error("cannot handle {0}")]
@@ -33,10 +33,10 @@ pub enum UnpackError {
 
 #[derive(Error, Debug)]
 pub enum DownloadError {
-    #[error("file operation failed")]
+    #[error("file operation failed: {0}")]
     Io(#[from] io::Error),
 
-    #[error("request failed")]
+    #[error("request failed: {0}")]
     Request(#[from] reqwest::Error),
 
     #[error("cancelled")]
