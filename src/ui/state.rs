@@ -1,9 +1,9 @@
 use crate::core::install::{Install, Installs, load_installs};
 use crate::core::instance::{Instance, Instances, load_instances};
 use crate::core::settings::{Settings, Theme, load_settings};
-use crate::core::utils::launch_game;
+use crate::core::utils::{get_folder_size, launch_game};
 use crate::vs::api::{Downloads, FeedEntry, load_news_feed, load_versions};
-use crate::vs::{DownloadStage, Progress, download_vs, unpack_vs};
+use crate::vs::{DownloadStage, Progress, cache_dir, clear_cache, download_vs, unpack_vs};
 use egui_dock::DockState;
 use serde::{Deserialize, Serialize};
 use std::error::Error;
@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::time::Duration;
 use tokio::sync::watch;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -22,6 +23,8 @@ pub enum Tab {
     News,
     Settings,
 }
+
+const SECS_PER_DAY: u64 = 24 * 60 * 60;
 
 pub const TABS: &[Tab] = &[Tab::Instances, Tab::Installs, Tab::News, Tab::Settings];
 
@@ -162,6 +165,8 @@ pub enum Action {
         version: String,
     },
     CancelInstall,
+    /// delete cached archives older than the given days, all with `None`
+    ClearCache(Option<u64>),
     SaveInstance {
         id: String,
         name: String,
@@ -182,6 +187,8 @@ pub struct AppState {
     pub versions: Fetch<Downloads>,
     /// running or failed install download, removed on success
     pub install_task: Option<InstallTask>,
+    /// formatted size of the download cache, `None` if it is missing
+    pub cache_size: Option<String>,
     /// id of the install shown in the details panel, not persisted
     pub selected_install: Option<String>,
     /// id of the instance shown in the details panel, not persisted
@@ -198,6 +205,7 @@ impl AppState {
             news: NewsFeed::Loaded(Vec::new()),
             versions: Fetch::Loaded(Downloads::default()),
             install_task: None,
+            cache_size: get_folder_size(&cache_dir()),
             selected_install: None,
             selected_instance: None,
         }
@@ -217,6 +225,17 @@ impl AppState {
             Action::Launch(id) => self.launch(&id),
             Action::DownloadInstall { id, version } => self.download_install(id, version),
             Action::CancelInstall => self.cancel_install(),
+            Action::ClearCache(max_age_days) => {
+                if self.is_installing() {
+                    log::warn!("not clearing the cache while an install runs");
+                    return;
+                }
+                let max_age = max_age_days.map(|days| Duration::from_secs(days * SECS_PER_DAY));
+                if let Err(e) = clear_cache(max_age) {
+                    log::error!("clearing the cache failed: {e}");
+                }
+                self.cache_size = get_folder_size(&cache_dir());
+            }
             Action::DeleteInstall(id) => {
                 if let Some(install) = self.installs.get(&id) {
                     match std::fs::remove_dir_all(&install.path) {
@@ -247,12 +266,14 @@ impl AppState {
 
     /// Background work is running, the UI polls for results while this is true.
     pub fn is_busy(&self) -> bool {
-        self.news.is_loading()
-            || self.versions.is_loading()
-            || self
-                .install_task
-                .as_ref()
-                .is_some_and(|task| task.result.is_loading())
+        self.news.is_loading() || self.versions.is_loading() || self.is_installing()
+    }
+
+    /// An install task is downloading, unpacking or cleaning up.
+    pub fn is_installing(&self) -> bool {
+        self.install_task
+            .as_ref()
+            .is_some_and(|task| task.result.is_loading())
     }
 
     pub fn poll(&mut self) {
@@ -265,6 +286,7 @@ impl AppState {
                     self.selected_install = Some(task.id.clone());
                     self.install_task = None;
                     self.installs = load_installs(&self.cwd);
+                    self.cache_size = get_folder_size(&cache_dir());
                 }
                 // nothing to show for a cancelled task, it already cleaned up
                 Fetch::Failed(_) if task.is_cancelled() => self.install_task = None,
@@ -343,6 +365,7 @@ impl AppState {
     pub fn reload(&mut self) {
         self.installs = load_installs(&self.cwd);
         self.instances = load_instances(&self.cwd);
+        self.cache_size = get_folder_size(&cache_dir());
     }
 
     pub fn active(&self) -> Option<&Instance> {

@@ -3,7 +3,7 @@ use std::fs::File;
 use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant, SystemTime};
 use std::{env, fs, io};
 use thiserror::Error;
 
@@ -47,6 +47,40 @@ pub enum DownloadError {
 const PARTIAL_SUFFIX: &str = ".part";
 /// chunk size for downloading and hashing
 const BUFFER_SIZE: usize = 128 * 1024;
+
+/// Folder of downloaded archives, stable per user as long as the temp env vars are.
+pub fn cache_dir() -> PathBuf {
+    env::temp_dir().join(crate::NAME)
+}
+
+/// Deletes cached archives last modified before `max_age`, or all with `None`.
+/// Returns the number of deleted files.
+pub fn clear_cache(max_age: Option<Duration>) -> io::Result<usize> {
+    let dir = cache_dir();
+    if !dir.exists() {
+        return Ok(0);
+    }
+    let cutoff = max_age.and_then(|age| SystemTime::now().checked_sub(age));
+    let deleted = fs::read_dir(&dir)?
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|ft| ft.is_file()))
+        .filter(|entry| {
+            cutoff.is_none_or(|cutoff| {
+                entry
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .is_ok_and(|modified| modified < cutoff)
+            })
+        })
+        .filter(|entry| {
+            fs::remove_file(entry.path())
+                .inspect_err(|e| log::warn!("deleting {} failed: {e}", entry.path().display()))
+                .is_ok()
+        })
+        .count();
+    log::info!("deleted {deleted} cached files from {}", dir.display());
+    Ok(deleted)
+}
 
 pub(crate) fn is_cancelled(cancel: &AtomicBool) -> bool {
     cancel.load(Ordering::Relaxed)
@@ -108,10 +142,8 @@ where
     F: FnMut(DownloadStage, Progress),
 {
     let start_time = Instant::now();
-    let temp_dir = env::temp_dir().join(crate::NAME);
-    if !temp_dir.exists() {
-        fs::create_dir(&temp_dir)?;
-    }
+    let temp_dir = cache_dir();
+    fs::create_dir_all(&temp_dir)?;
 
     // a cached archive is only used if its hash matches
     let temp_file = temp_dir.join(&download_info.filename);

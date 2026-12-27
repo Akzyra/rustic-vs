@@ -43,6 +43,8 @@ const NEWS_DATE_FORMAT: &str = "%Y-%m-%d";
 const EMPTY_CELL: &str = "\u{2014}";
 const RAM_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
 const BACKGROUND_POLL_INTERVAL: Duration = Duration::from_millis(100);
+const CACHE_DEFAULT_MAX_AGE_DAYS: u64 = 30;
+const CACHE_MAX_AGE_RANGE: std::ops::RangeInclusive<u64> = 1..=365;
 const ERROR_WINDOW_SIZE: [f32; 2] = [480.0, 160.0];
 
 pub fn run(cwd: &Path) -> eframe::Result {
@@ -85,6 +87,7 @@ pub fn run(cwd: &Path) -> eframe::Result {
                 instance_draft: InstanceDraft::default(),
                 installs_tab: InstallsTab::default(),
                 instance_filter: String::new(),
+                cache_max_age_days: CACHE_DEFAULT_MAX_AGE_DAYS,
             }))
         }),
     )
@@ -140,6 +143,8 @@ struct RusticApp {
     instance_draft: InstanceDraft,
     installs_tab: InstallsTab,
     instance_filter: String,
+    /// input of "delete older than" in the settings tab
+    cache_max_age_days: u64,
 }
 
 impl RusticApp {
@@ -206,6 +211,7 @@ impl eframe::App for RusticApp {
                             instance_draft: &mut self.instance_draft,
                             installs_tab: &mut self.installs_tab,
                             instance_filter: &mut self.instance_filter,
+                            cache_max_age_days: &mut self.cache_max_age_days,
                         },
                     );
             });
@@ -251,6 +257,7 @@ struct Tabs<'a> {
     instance_draft: &'a mut InstanceDraft,
     installs_tab: &'a mut InstallsTab,
     instance_filter: &'a mut String,
+    cache_max_age_days: &'a mut u64,
 }
 
 impl TabViewer for Tabs<'_> {
@@ -287,7 +294,7 @@ impl TabViewer for Tabs<'_> {
             ),
             Tab::Installs => installs(ui, self.state, self.actions, self.installs_tab),
             Tab::News => news(ui, self.state, self.actions, self.markdown),
-            Tab::Settings => settings(ui, self.state, self.actions),
+            Tab::Settings => settings(ui, self.state, self.actions, self.cache_max_age_days),
         }
     }
 
@@ -1097,7 +1104,12 @@ fn forget_images(ctx: &egui::Context, urls: &[String]) {
     });
 }
 
-fn settings(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action>) {
+fn settings(
+    ui: &mut Ui,
+    state: &AppState,
+    actions: &mut Vec<Action>,
+    cache_max_age_days: &mut u64,
+) {
     egui::Grid::new("settings").num_columns(2).show(ui, |ui| {
         ui.label("Theme");
         ui.horizontal(|ui| {
@@ -1116,6 +1128,36 @@ fn settings(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action>) {
         if ui.button("Reset tabs").clicked() {
             actions.push(Action::ResetLayout);
         }
+        ui.end_row();
+
+        let cache_dir = crate::vs::cache_dir();
+        ui.label("Download cache");
+        ui.horizontal(|ui| {
+            path_link(ui, &cache_dir);
+            ui.weak(state.cache_size.as_deref().unwrap_or("empty"));
+        });
+        ui.end_row();
+
+        // deleting while an install runs could remove the archive in use
+        let can_clear = !state.is_installing() && state.cache_size.is_some();
+        ui.label("");
+        ui.add_enabled_ui(can_clear, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Older than");
+                ui.add(
+                    egui::DragValue::new(cache_max_age_days)
+                        .range(CACHE_MAX_AGE_RANGE)
+                        .suffix(" days"),
+                );
+                if ui.button("Delete").clicked() {
+                    actions.push(Action::ClearCache(Some(*cache_max_age_days)));
+                }
+                ui.separator();
+                if ui.button("Delete all").clicked() {
+                    actions.push(Action::ClearCache(None));
+                }
+            });
+        });
         ui.end_row();
     });
 }
