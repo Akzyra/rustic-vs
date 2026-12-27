@@ -1,3 +1,4 @@
+use log::LevelFilter;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::io;
@@ -5,6 +6,7 @@ use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 const CONFIG_NAME: &str = "rustic.json5";
+pub const DEFAULT_LOG_LEVEL: LevelFilter = LevelFilter::Info;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Theme {
@@ -22,6 +24,10 @@ pub struct Settings<U = ()> {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_instance: Option<String>,
+
+    /// max level written to the log, for this crate only
+    #[serde(default = "default_log_level")]
+    pub log_level: LevelFilter,
 
     #[serde(default)]
     pub ui: U,
@@ -45,6 +51,10 @@ impl<U: Serialize> Settings<U> {
         Ok(())
     }
 }
+fn default_log_level() -> LevelFilter {
+    DEFAULT_LOG_LEVEL
+}
+
 pub fn load_settings<U: DeserializeOwned + Default>(cwd: &Path) -> Settings<U> {
     let config_path = cwd.join(CONFIG_NAME);
     if let Ok(json) = std::fs::read_to_string(&config_path) {
@@ -61,6 +71,7 @@ pub fn load_settings<U: DeserializeOwned + Default>(cwd: &Path) -> Settings<U> {
     Settings {
         theme: Theme::Light,
         active_instance: None,
+        log_level: DEFAULT_LOG_LEVEL,
         ui: U::default(),
         cwd: cwd.to_owned(),
     }

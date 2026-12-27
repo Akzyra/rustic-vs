@@ -151,7 +151,10 @@ impl RusticApp {
     fn apply(&mut self, ctx: &egui::Context, action: Action) {
         let save = matches!(
             action,
-            Action::SetTheme(_) | Action::ResetLayout | Action::SetActiveInstance(_)
+            Action::SetTheme(_)
+                | Action::SetLogLevel(_)
+                | Action::ResetLayout
+                | Action::SetActiveInstance(_)
         );
         match action {
             Action::ResetLayout => self.layout = default_layout(),
@@ -1124,6 +1127,19 @@ fn settings(
                     .clicked()
                 {
                     actions.push(Action::SetTheme(theme.clone()));
+                }
+            });
+        });
+        ui.end_row();
+
+        ui.label("Log level");
+        ui.horizontal(|ui| {
+            log::LevelFilter::iter().for_each(|level| {
+                if ui
+                    .selectable_label(state.settings.log_level == level, level.as_str())
+                    .clicked()
+                {
+                    actions.push(Action::SetLogLevel(level));
                 }
             });
         });

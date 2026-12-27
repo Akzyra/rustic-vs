@@ -173,6 +173,7 @@ pub enum Action {
         install_id: Option<String>,
     },
     SetTheme(Theme),
+    SetLogLevel(log::LevelFilter),
     ResetLayout,
     FocusTab(Tab),
 }
@@ -197,9 +198,12 @@ pub struct AppState {
 
 impl AppState {
     pub fn load(cwd: &Path) -> Self {
+        let settings: Settings<UiSettings> = load_settings(cwd);
+        // before loading the rest, so its logs use the configured level
+        log::set_max_level(settings.log_level);
         Self {
             cwd: cwd.to_owned(),
-            settings: load_settings(cwd),
+            settings,
             installs: load_installs(cwd),
             instances: load_instances(cwd),
             news: NewsFeed::Loaded(Vec::new()),
@@ -259,6 +263,10 @@ impl AppState {
                 }
             }
             Action::SetTheme(theme) => self.settings.theme = theme,
+            Action::SetLogLevel(level) => {
+                self.settings.log_level = level;
+                log::set_max_level(level);
+            }
             // dock layout is owned by the app
             Action::FocusTab(_) | Action::ResetLayout => {}
         }
