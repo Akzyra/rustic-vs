@@ -86,10 +86,8 @@ pub fn run(cwd: &Path) -> eframe::Result {
                 layout: state.settings.ui.layout.clone(),
                 state,
                 markdown: CommonMarkCache::default(),
-                instance_draft: InstanceDraft::default(),
+                instances_tab: InstancesTab::default(),
                 installs_tab: InstallsTab::default(),
-                instance_filter: String::new(),
-                instance_scroll_to: None,
                 cache_max_age_days: CACHE_DEFAULT_MAX_AGE_DAYS,
             }))
         }),
@@ -143,11 +141,8 @@ struct RusticApp {
     /// owned here so the tabs can borrow `state`, copied into the settings on save
     layout: DockState<Tab>,
     markdown: CommonMarkCache,
-    instance_draft: InstanceDraft,
+    instances_tab: InstancesTab,
     installs_tab: InstallsTab,
-    instance_filter: String,
-    /// instance row to scroll to on the next frame, set by [`Action::ShowInstance`]
-    instance_scroll_to: Option<String>,
     /// input of "delete older than" in the settings tab
     cache_max_age_days: u64,
 }
@@ -174,15 +169,23 @@ impl RusticApp {
                 ctx.set_theme(egui_theme(&theme));
                 self.state.apply(Action::SetTheme(theme));
             }
+            Action::CreateInstance { name, install_id } => {
+                // a failure is reported, the form stays open
+                if let Some(id) = self.state.create_instance(name, install_id) {
+                    self.apply(ctx, Action::ShowInstance(id));
+                }
+            }
             Action::ShowInstance(id) => {
+                let tab = &mut self.instances_tab;
                 // a filter hiding the row would also hide its card
                 let hidden = self.state.instances.get(&id).is_some_and(|instance| {
-                    !matches_filter(&instance.name, &self.instance_filter.to_lowercase())
+                    !matches_filter(&instance.name, &tab.filter.to_lowercase())
                 });
                 if hidden {
-                    self.instance_filter.clear();
+                    tab.filter.clear();
                 }
-                self.instance_scroll_to = Some(id.clone());
+                tab.view = InstancesView::List;
+                tab.scroll_to = Some(id.clone());
                 self.state.apply(Action::ShowInstance(id));
                 self.apply(ctx, Action::FocusTab(Tab::Instances));
             }
@@ -230,10 +233,8 @@ impl eframe::App for RusticApp {
                             state: &self.state,
                             actions: &mut actions,
                             markdown: &mut self.markdown,
-                            instance_draft: &mut self.instance_draft,
+                            instances_tab: &mut self.instances_tab,
                             installs_tab: &mut self.installs_tab,
-                            instance_filter: &mut self.instance_filter,
-                            instance_scroll_to: &mut self.instance_scroll_to,
                             cache_max_age_days: &mut self.cache_max_age_days,
                         },
                     );
@@ -277,10 +278,8 @@ struct Tabs<'a> {
     state: &'a AppState,
     actions: &'a mut Vec<Action>,
     markdown: &'a mut CommonMarkCache,
-    instance_draft: &'a mut InstanceDraft,
+    instances_tab: &'a mut InstancesTab,
     installs_tab: &'a mut InstallsTab,
-    instance_filter: &'a mut String,
-    instance_scroll_to: &'a mut Option<String>,
     cache_max_age_days: &'a mut u64,
 }
 
@@ -309,14 +308,7 @@ impl TabViewer for Tabs<'_> {
 
     fn ui(&mut self, ui: &mut Ui, tab: &mut Tab) {
         match tab {
-            Tab::Instances => instances(
-                ui,
-                self.state,
-                self.actions,
-                self.instance_draft,
-                self.instance_filter,
-                self.instance_scroll_to,
-            ),
+            Tab::Instances => instances(ui, self.state, self.actions, self.instances_tab),
             Tab::Installs => installs(ui, self.state, self.actions, self.installs_tab),
             Tab::News => news(ui, self.state, self.actions, self.markdown),
             Tab::Settings => settings(ui, self.state, self.actions, self.cache_max_age_days),
@@ -949,30 +941,129 @@ fn install_details(ui: &mut Ui, state: &AppState, install: &Install, actions: &m
     });
 }
 
-fn instances(
-    ui: &mut Ui,
-    state: &AppState,
-    actions: &mut Vec<Action>,
-    draft: &mut InstanceDraft,
-    filter: &mut String,
-    scroll_to: &mut Option<String>,
-) {
+/// UI state of the instances tab, kept while the app runs.
+#[derive(Default)]
+struct InstancesTab {
+    filter: String,
+    /// editable copy of the selected instance
+    draft: InstanceDraft,
+    view: InstancesView,
+    /// row to scroll to on the next frame, set by [`Action::ShowInstance`]
+    scroll_to: Option<String>,
+}
+
+#[derive(Default)]
+enum InstancesView {
+    #[default]
+    List,
+    /// only name and install, the rest is edited in the details afterwards
+    Add(InstanceDraft),
+}
+
+fn instances(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action>, tab: &mut InstancesTab) {
+    let draft = match &mut tab.view {
+        InstancesView::Add(draft) => draft,
+        InstancesView::List => {
+            instance_list(ui, state, actions, tab);
+            return;
+        }
+    };
+    if add_instance_form(ui, state, actions, draft) {
+        tab.view = InstancesView::List;
+    }
+}
+
+fn instance_list(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action>, tab: &mut InstancesTab) {
     // the card is hidden while the filter hides its row
-    let filter_lower = filter.to_lowercase();
-    let selected =
-        state.selected_instance(|instance| matches_filter(&instance.name, &filter_lower));
+    let filter = tab.filter.to_lowercase();
+    let selected = state.selected_instance(|instance| matches_filter(&instance.name, &filter));
     if let Some(instance) = selected {
         details_panel(ui, "instance_details", |ui| {
-            instance_details(ui, state, instance, actions, draft)
+            instance_details(ui, state, instance, actions, &mut tab.draft)
         });
     }
     egui::CentralPanel::default()
         .frame(egui::Frame::NONE)
         .show(ui, |ui| {
-            // TODO: add instance, new or import
-            let _ = filter_row(ui, "instance_filter", filter);
-            instance_table(ui, state, selected, filter, scroll_to.take(), actions);
+            // TODO: import an existing instance
+            if filter_row(ui, "instance_filter", &mut tab.filter).clicked() {
+                tab.view = InstancesView::Add(InstanceDraft::default());
+            }
+            instance_table(
+                ui,
+                state,
+                selected,
+                &tab.filter,
+                tab.scroll_to.take(),
+                actions,
+            );
         });
+}
+
+/// Add instance form, returns true to go back to the list.
+/// The list is shown by [`Action::CreateInstance`] once the instance exists.
+fn add_instance_form(
+    ui: &mut Ui,
+    state: &AppState,
+    actions: &mut Vec<Action>,
+    draft: &mut InstanceDraft,
+) -> bool {
+    let name = draft.name.trim();
+    // compare the folder name `Instance::create` will use as well
+    let folder_name = filenamify::filenamify(name);
+    let name_error = state
+        .instances
+        .values()
+        .any(|instance| {
+            instance.name.trim().eq_ignore_ascii_case(name)
+                || instance.id.eq_ignore_ascii_case(&folder_name)
+        })
+        .then_some("instance name already used");
+    let can_create = !name.is_empty() && name_error.is_none();
+
+    let mut back = false;
+    ui.horizontal(|ui| {
+        back |= ui.button(icon_text(icon::ARROW_LEFT, "Back")).clicked();
+        ui.strong("Add instance");
+    });
+    ui.separator();
+    let mut create = false;
+    details_grid("add_instance_grid").show(ui, |ui| {
+        detail_key(ui, "Name");
+        let name_input = ui.add(
+            egui::TextEdit::singleline(&mut draft.name)
+                .hint_text("instance name")
+                .desired_width(f32::INFINITY),
+        );
+        create |= name_input.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+        ui.end_row();
+        if let Some(error) = name_error {
+            ui.label("");
+            ui.colored_label(ui.visuals().warn_fg_color, icon_text(icon::WARNING, error));
+            ui.end_row();
+        }
+        detail_key(ui, "Install");
+        ui.horizontal(|ui| install_select(ui, state, draft));
+        ui.end_row();
+    });
+    ui.horizontal(|ui| {
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            create |= ui
+                .add_enabled(
+                    can_create,
+                    egui::Button::new(icon_text(icon::PLUS, "Create")),
+                )
+                .clicked();
+            back |= ui.button("Cancel").clicked();
+        });
+    });
+    if create && can_create {
+        actions.push(Action::CreateInstance {
+            name: draft.name.trim().to_string(),
+            install_id: draft.install_id.clone(),
+        });
+    }
+    back
 }
 
 fn instance_table(

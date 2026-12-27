@@ -195,6 +195,11 @@ pub enum Action {
         version: String,
     },
     CancelInstall,
+    /// create the instance folder with its config and `Mods`, then select it
+    CreateInstance {
+        name: String,
+        install_id: Option<String>,
+    },
     /// delete cached archives older than the given days, all with `None`
     ClearCache(Option<u64>),
     SaveInstance {
@@ -309,6 +314,11 @@ impl AppState {
             Action::Launch(id) => self.launch(&id),
             Action::DownloadInstall { id, version } => self.download_install(id, version),
             Action::CancelInstall => self.cancel_install(),
+            Action::CreateInstance { name, install_id } => {
+                if let Some(id) = self.create_instance(name, install_id) {
+                    self.selected_instance = Some(id);
+                }
+            }
             Action::ReportError(message) => self.report_error(message),
             Action::ClearErrors => self.errors.clear(),
             Action::DeleteBrokenConfig(id) => {
@@ -458,6 +468,35 @@ impl AppState {
             result,
             cancel,
         });
+    }
+
+    /// Creates the instance folder with its config and `Mods`, returns the new id.
+    pub fn create_instance(&mut self, name: String, install_id: Option<String>) -> Option<String> {
+        let mut instance = Instance::create(&self.cwd, name, install_id);
+        // never take over an existing folder, it may not be loaded (bad name, not a dir)
+        if instance.path.exists() {
+            self.report_error(format!(
+                "instance folder {} already exists",
+                instance.path.display()
+            ));
+            return None;
+        }
+        if let Err(e) = instance.save() {
+            self.report_error(format!("creating instance `{}` failed: {e}", instance.id));
+            return None;
+        }
+        // the instance is usable without it, the Mods button creates it later
+        if let Err(e) = std::fs::create_dir(instance.mods_path()) {
+            self.report_error(format!(
+                "creating the Mods folder of `{}` failed: {e}",
+                instance.id
+            ));
+        }
+        log::info!("created instance `{}`: {}", instance.id, instance.name);
+        instance.reload();
+        let id = instance.id.clone();
+        self.instances.insert(id.clone(), instance);
+        Some(id)
     }
 
     /// Stops a running install task, its result arrives once cleanup is done.
