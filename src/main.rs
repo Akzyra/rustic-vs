@@ -21,7 +21,7 @@ static USER_AGENT: &str = concat!(
     " (https://github.com/Akzyra/rustic-vs)",
 );
 
-const LOG_FILE: &str = "rustic.log";
+pub const LOG_FILE: &str = "rustic.log";
 /// log of the previous run, replaced on each start so logs do not grow forever
 const OLD_LOG_FILE: &str = "rustic.old.log";
 

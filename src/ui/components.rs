@@ -1,3 +1,4 @@
+use super::state::Action;
 use crate::core::install::{Install, State};
 use eframe::egui::{AsIdSalt, Button, Color32, Response, RichText, Ui, Visuals};
 use egui_phosphor::regular as icon;
@@ -32,28 +33,41 @@ pub fn play_button(ui: &mut Ui, enabled: bool) -> Response {
     ui.add_enabled(enabled, Button::new(text).fill(PLAY_FILL))
 }
 
+/// Opens `target` (path or URL) with the system default app, a failure is reported.
+pub fn open_target(target: impl AsRef<std::ffi::OsStr>, actions: &mut Vec<Action>) {
+    let target = target.as_ref();
+    if let Err(e) = open::that(target) {
+        actions.push(Action::ReportError(format!(
+            "opening `{}` failed: {e}",
+            target.display()
+        )));
+    }
+}
+
 /// Button that opens `path` in the system file browser, disabled if it does not exist.
-pub fn open_button(ui: &mut Ui, label: &str, path: Option<&Path>) -> Response {
+pub fn open_button(
+    ui: &mut Ui,
+    label: &str,
+    path: Option<&Path>,
+    actions: &mut Vec<Action>,
+) -> Response {
     let path = path.filter(|path| path.exists());
     let response = ui.add_enabled(path.is_some(), Button::new(label));
     if response.clicked()
         && let Some(path) = path
-        && let Err(e) = open::that(path)
     {
-        log::error!("opening `{}` failed: {e}", path.display());
+        open_target(path, actions);
     }
     response
 }
 
 /// Link showing `path`, opens it in the system file browser. Full path on hover.
-pub fn path_link(ui: &mut Ui, path: &Path) -> Response {
+pub fn path_link(ui: &mut Ui, path: &Path, actions: &mut Vec<Action>) -> Response {
     let response = ui
         .link(icon_text(icon::FOLDER_OPEN, &path.display().to_string()))
         .on_hover_text(path.display().to_string());
-    if response.clicked()
-        && let Err(e) = open::that(path)
-    {
-        log::error!("opening `{}` failed: {e}", path.display());
+    if response.clicked() {
+        open_target(path, actions);
     }
     response
 }

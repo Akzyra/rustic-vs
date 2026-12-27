@@ -7,7 +7,7 @@ license = "MIT"
 readme = "README.md"
 
 [dependencies]
-log = "0.4"
+log = { version = "0.4", features = ["serde"] }
 fern = "0.7"
 humantime = "2"
 humansize = "2"

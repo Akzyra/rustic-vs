@@ -7,7 +7,7 @@ use crate::core::settings::{THEMES, Theme};
 use crate::core::utils::ensure_data_dirs;
 use components::{
     delete_button, game_version, icon_text, install_label, install_status, instance_install_label,
-    open_button, path_link, play_button, scale_ui,
+    open_button, open_target, path_link, play_button, scale_ui,
 };
 use eframe::egui::collapsing_header::CollapsingState;
 use eframe::egui::{self, Align, Layout, RichText, Ui, WidgetText};
@@ -39,6 +39,7 @@ const USED_BY_MAX_ROWS: usize = 4;
 const LATEST_VERSION: &str = "latest";
 const NO_INSTALL: &str = "no install";
 const NEWS_DATE_FORMAT: &str = "%Y-%m-%d";
+const ERROR_TIME_FORMAT: &str = "%H:%M:%S";
 /// placeholder for missing table values
 const EMPTY_CELL: &str = "\u{2014}";
 const RAM_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
@@ -179,7 +180,7 @@ impl RusticApp {
     fn save(&mut self) {
         self.state.settings.ui.layout = self.layout.clone();
         if let Err(e) = self.state.settings.save() {
-            log::error!("{e}");
+            self.state.report_error(e.to_string());
         }
     }
 }
@@ -348,14 +349,61 @@ fn toolbar(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action>) {
                 ui,
                 &icon_text(icon::FOLDER_OPEN, "Mods"),
                 instance.map(Instance::mods_path).as_deref(),
+                actions,
             );
             open_button(
                 ui,
                 &icon_text(icon::FOLDER_OPEN, "Folder"),
                 instance.map(|instance| instance.path.as_path()),
+                actions,
             );
         });
     });
+}
+
+/// Latest error with a count, all recent errors on hover.
+fn error_line(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action>) {
+    if ui
+        .small_button(icon::X)
+        .on_hover_text("dismiss errors")
+        .clicked()
+    {
+        actions.push(Action::ClearErrors);
+    }
+    if ui
+        .small_button(icon::FILE_TEXT)
+        .on_hover_text("open log")
+        .clicked()
+    {
+        open_target(state.cwd.join(crate::LOG_FILE), actions);
+    }
+    let Some(latest) = state.errors.last() else {
+        return;
+    };
+    let count = match state.errors.len() {
+        1 => String::new(),
+        n => format!("[{n}] "),
+    };
+    let text = RichText::new(icon_text(
+        icon::WARNING,
+        &format!("{count}{}", latest.message),
+    ))
+    .color(ui.visuals().error_fg_color);
+    let history = state
+        .errors
+        .iter()
+        .rev()
+        .map(|entry| {
+            format!(
+                "{}  {}",
+                entry.time.format(ERROR_TIME_FORMAT),
+                entry.message
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    ui.add(egui::Label::new(text).truncate())
+        .on_hover_text(history);
 }
 
 fn status_bar(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action>) {
@@ -398,8 +446,13 @@ fn status_bar(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action>) {
                 &format!("{} installs", state.installs.len()),
             ));
             ui.separator();
-            // remaining width, so a long title is truncated instead of pushing the counts out
+            // remaining width, so a long text is truncated instead of pushing the counts out
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                // errors replace the news until dismissed
+                if !state.errors.is_empty() {
+                    error_line(ui, state, actions);
+                    return;
+                }
                 let label = egui::Label::new(news)
                     .sense(egui::Sense::click())
                     .truncate();
@@ -776,7 +829,7 @@ fn install_table(
                 row.col(|ui| {
                     // square icon button
                     ui.spacing_mut().button_padding.x = ui.spacing().button_padding.y;
-                    open_button(ui, icon::FOLDER_OPEN, Some(&install.path))
+                    open_button(ui, icon::FOLDER_OPEN, Some(&install.path), actions)
                         .on_hover_text("open folder");
                 });
                 if row.response().clicked() {
@@ -796,7 +849,7 @@ fn install_details(ui: &mut Ui, state: &AppState, install: &Install, actions: &m
         .collect();
     details_grid("install_details_grid").show(ui, |ui| {
         detail_key(ui, "Path");
-        path_link(ui, &install.path);
+        path_link(ui, &install.path, actions);
         ui.end_row();
         detail_key(ui, "Size");
         ui.label(install.size.as_deref().unwrap_or(EMPTY_CELL));
@@ -929,9 +982,9 @@ fn instance_table(
                 row.col(|ui| {
                     // square icon buttons
                     ui.spacing_mut().button_padding.x = ui.spacing().button_padding.y;
-                    open_button(ui, icon::FOLDER_OPEN, Some(&instance.path))
+                    open_button(ui, icon::FOLDER_OPEN, Some(&instance.path), actions)
                         .on_hover_text("open folder");
-                    open_button(ui, icon::PUZZLE_PIECE, Some(&instance.mods_path()))
+                    open_button(ui, icon::PUZZLE_PIECE, Some(&instance.mods_path()), actions)
                         .on_hover_text("open mods folder");
                 });
                 if row.response().clicked() {
@@ -997,7 +1050,7 @@ fn instance_details(
     ui.separator();
     details_grid("instance_details_grid").show(ui, |ui| {
         detail_key(ui, "Path");
-        path_link(ui, &instance.path);
+        path_link(ui, &instance.path, actions);
         ui.end_row();
         detail_key(ui, "Size");
         ui.label(instance.size.as_deref().unwrap_or(EMPTY_CELL));
@@ -1071,10 +1124,8 @@ fn news(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action>, markdown: &mut
                 ui.horizontal(|ui| {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let date = entry.date.format(NEWS_DATE_FORMAT).to_string();
-                        if ui.link(date).on_hover_text(&entry.link).clicked()
-                            && let Err(e) = open::that(&entry.link)
-                        {
-                            log::error!("opening `{}` failed: {e}", entry.link);
+                        if ui.link(date).on_hover_text(&entry.link).clicked() {
+                            open_target(&entry.link, actions);
                         }
                         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                             let title = egui::Label::new(RichText::new(&entry.title).strong())
@@ -1154,7 +1205,7 @@ fn settings(
         let cache_dir = crate::vs::cache_dir();
         ui.label("Download cache");
         ui.horizontal(|ui| {
-            path_link(ui, &cache_dir);
+            path_link(ui, &cache_dir, actions);
             ui.weak(state.cache_size.as_deref().unwrap_or("empty"));
         });
         ui.end_row();

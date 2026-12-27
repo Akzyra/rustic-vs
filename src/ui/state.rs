@@ -25,6 +25,14 @@ pub enum Tab {
 }
 
 const SECS_PER_DAY: u64 = 24 * 60 * 60;
+/// errors kept for the status bar, older ones are dropped
+const MAX_ERRORS: usize = 20;
+
+/// Error shown in the status bar.
+pub struct ErrorEntry {
+    pub time: chrono::DateTime<chrono::Local>,
+    pub message: String,
+}
 
 pub const TABS: &[Tab] = &[Tab::Instances, Tab::Installs, Tab::News, Tab::Settings];
 
@@ -174,6 +182,9 @@ pub enum Action {
     },
     SetTheme(Theme),
     SetLogLevel(log::LevelFilter),
+    /// show an error in the status bar, it is logged too
+    ReportError(String),
+    ClearErrors,
     ResetLayout,
     FocusTab(Tab),
 }
@@ -188,6 +199,8 @@ pub struct AppState {
     pub versions: Fetch<Downloads>,
     /// running or failed install download, removed on success
     pub install_task: Option<InstallTask>,
+    /// errors of user actions, newest last, cleared by the user
+    pub errors: Vec<ErrorEntry>,
     /// formatted size of the download cache, `None` if it is missing
     pub cache_size: Option<String>,
     /// id of the install shown in the details panel, not persisted
@@ -209,6 +222,7 @@ impl AppState {
             news: NewsFeed::Loaded(Vec::new()),
             versions: Fetch::Loaded(Downloads::default()),
             install_task: None,
+            errors: Vec::new(),
             cache_size: get_folder_size(&cache_dir()),
             selected_install: None,
             selected_instance: None,
@@ -229,6 +243,8 @@ impl AppState {
             Action::Launch(id) => self.launch(&id),
             Action::DownloadInstall { id, version } => self.download_install(id, version),
             Action::CancelInstall => self.cancel_install(),
+            Action::ReportError(message) => self.report_error(message),
+            Action::ClearErrors => self.errors.clear(),
             Action::ClearCache(max_age_days) => {
                 if self.is_installing() {
                     log::warn!("not clearing the cache while an install runs");
@@ -236,7 +252,7 @@ impl AppState {
                 }
                 let max_age = max_age_days.map(|days| Duration::from_secs(days * SECS_PER_DAY));
                 if let Err(e) = clear_cache(max_age) {
-                    log::error!("clearing the cache failed: {e}");
+                    self.report_error(format!("clearing the cache failed: {e}"));
                 }
                 self.cache_size = get_folder_size(&cache_dir());
             }
@@ -244,7 +260,7 @@ impl AppState {
                 if let Some(install) = self.installs.get(&id) {
                     match std::fs::remove_dir_all(&install.path) {
                         Ok(()) => log::info!("deleted install `{id}`"),
-                        Err(e) => log::error!("deleting install `{id}` failed: {e}"),
+                        Err(e) => self.report_error(format!("deleting install `{id}` failed: {e}")),
                     }
                 }
                 self.installs = load_installs(&self.cwd);
@@ -254,12 +270,13 @@ impl AppState {
                 name,
                 install_id,
             } => {
-                if let Some(instance) = self.instances.get_mut(&id) {
+                let saved = self.instances.get_mut(&id).map(|instance| {
                     instance.name = name;
                     instance.install_id = install_id;
-                    if let Err(e) = instance.save() {
-                        log::error!("saving `{id}` failed: {e}");
-                    }
+                    instance.save()
+                });
+                if let Some(Err(e)) = saved {
+                    self.report_error(format!("saving `{id}` failed: {e}"));
                 }
             }
             Action::SetTheme(theme) => self.settings.theme = theme,
@@ -340,13 +357,17 @@ impl AppState {
                 })
                 .map_err(Box::<dyn Error>::from)
             });
-            installed.inspect_err(|_| {
-                if path.exists()
-                    && let Err(e) = std::fs::remove_dir_all(&path)
-                {
-                    log::error!("removing unfinished install {} failed: {e}", path.display());
-                }
-            })
+            // a failed cleanup is added to the error, the form shows it
+            installed.map_err(
+                |e| match path.exists().then(|| std::fs::remove_dir_all(&path)) {
+                    Some(Err(cleanup)) => format!(
+                        "{e}, removing unfinished {} failed: {cleanup}",
+                        path.display()
+                    )
+                    .into(),
+                    _ => e,
+                },
+            )
         });
         self.install_task = Some(InstallTask {
             id: install.id,
@@ -363,7 +384,19 @@ impl AppState {
         }
     }
 
-    fn launch(&self, id: &str) {
+    /// Logs `message` and shows it in the status bar.
+    pub fn report_error(&mut self, message: String) {
+        log::error!("{message}");
+        if self.errors.len() >= MAX_ERRORS {
+            self.errors.remove(0);
+        }
+        self.errors.push(ErrorEntry {
+            time: chrono::Local::now(),
+            message,
+        });
+    }
+
+    fn launch(&mut self, id: &str) {
         let result = self
             .instances
             .get(id)
@@ -372,7 +405,7 @@ impl AppState {
             .and_then(|(instance, install)| launch_game(&install.path, &instance.path));
         match result {
             Ok(pid) => log::info!("launched `{id}` (pid {pid})"),
-            Err(e) => log::error!("launching `{id}` failed: {e}"),
+            Err(e) => self.report_error(format!("launching `{id}` failed: {e}")),
         }
     }
 
