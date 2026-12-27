@@ -4,13 +4,17 @@ mod state;
 use crate::core::install::Install;
 use crate::core::instance::Instance;
 use crate::core::settings::{THEMES, Theme};
-use components::{icon_text, install_label, open_button, play_button, scale_ui};
+use components::{
+    delete_button, game_version, icon_text, install_label, install_status, instance_install_label,
+    open_button, path_link, play_button, scale_ui,
+};
 use eframe::egui::collapsing_header::CollapsingState;
 use eframe::egui::{self, Align, Layout, RichText, Ui, WidgetText};
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
 use egui_dock::{DockArea, DockState, TabViewer};
+use egui_extras::{Column, TableBuilder};
 use egui_phosphor::regular as icon;
-use state::{Action, AppState, NewsFeed, Tab, default_layout};
+use state::{Action, AppState, InstanceDraft, NewsFeed, Tab, default_layout};
 use std::path::Path;
 use std::time::Duration;
 
@@ -22,7 +26,15 @@ const TOOLBAR_SPACING_SCALE: f32 = 1.3;
 const TOOLBAR_MARGIN: egui::Margin = egui::Margin::symmetric(8, 6);
 const TAB_BAR_TOP_PADDING: i8 = 4;
 const TAB_EXTRA_HEIGHT: f32 = 6.0;
+const DETAILS_KEY_MIN_WIDTH: f32 = 60.0;
+const DETAILS_MARGIN: egui::Margin = egui::Margin::same(4);
+/// instances listed in install details before collapsing the rest
+const USED_BY_MAX_ROWS: usize = 4;
+const NO_INSTALL: &str = "no install";
 const NEWS_DATE_FORMAT: &str = "%Y-%m-%d";
+/// placeholder for missing table values
+const EMPTY_CELL: &str = "\u{2014}";
+const RAM_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
 const BACKGROUND_POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 pub fn run(cwd: &Path) -> eframe::Result {
@@ -53,6 +65,7 @@ pub fn run(cwd: &Path) -> eframe::Result {
                 layout: state.settings.ui.layout.clone(),
                 state,
                 markdown: CommonMarkCache::default(),
+                instance_draft: InstanceDraft::default(),
             }))
         }),
     )
@@ -70,13 +83,14 @@ struct RusticApp {
     /// owned here so the tabs can borrow `state`, copied into the settings on save
     layout: DockState<Tab>,
     markdown: CommonMarkCache,
+    instance_draft: InstanceDraft,
 }
 
 impl RusticApp {
     fn apply(&mut self, ctx: &egui::Context, action: Action) {
         let save = matches!(
             action,
-            Action::SetTheme(_) | Action::ResetLayout | Action::SelectInstance(_)
+            Action::SetTheme(_) | Action::ResetLayout | Action::SetActiveInstance(_)
         );
         match action {
             Action::ResetLayout => self.layout = default_layout(),
@@ -131,6 +145,7 @@ impl eframe::App for RusticApp {
                             state: &self.state,
                             actions: &mut actions,
                             markdown: &mut self.markdown,
+                            instance_draft: &mut self.instance_draft,
                         },
                     );
             });
@@ -171,6 +186,7 @@ struct Tabs<'a> {
     state: &'a AppState,
     actions: &'a mut Vec<Action>,
     markdown: &'a mut CommonMarkCache,
+    instance_draft: &'a mut InstanceDraft,
 }
 
 impl TabViewer for Tabs<'_> {
@@ -198,8 +214,8 @@ impl TabViewer for Tabs<'_> {
 
     fn ui(&mut self, ui: &mut Ui, tab: &mut Tab) {
         match tab {
-            Tab::Instances => instance_list(ui, self.state, self.actions),
-            Tab::Installs => install_list(ui, self.state),
+            Tab::Instances => instances(ui, self.state, self.actions, self.instance_draft),
+            Tab::Installs => installs(ui, self.state, self.actions),
             Tab::News => news(ui, self.state, self.actions, self.markdown),
             Tab::Settings => settings(ui, self.state, self.actions),
         }
@@ -229,21 +245,11 @@ fn toolbar(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action>) {
         }
 
         ui.strong(instance.map_or("no instance", |instance| instance.name.as_str()));
-        match (
-            instance.and_then(|instance| instance.install_id.as_ref()),
+        instance_install_label(
+            ui,
+            instance.and_then(|instance| instance.install_id.as_deref()),
             install,
-        ) {
-            (_, Some(install)) => {
-                install_label(ui, install, true);
-            }
-            (Some(id), None) => {
-                ui.colored_label(ui.visuals().error_fg_color, id)
-                    .on_hover_text("install not found");
-            }
-            (None, None) => {
-                ui.label(RichText::new("no install set").italics().weak());
-            }
-        }
+        );
 
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if ui
@@ -253,10 +259,14 @@ fn toolbar(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action>) {
                 actions.push(Action::Refresh);
             }
             ui.separator();
-            open_button(ui, "Mods", instance.map(Instance::mods_path).as_deref());
             open_button(
                 ui,
-                "Folder",
+                &icon_text(icon::FOLDER_OPEN, "Mods"),
+                instance.map(Instance::mods_path).as_deref(),
+            );
+            open_button(
+                ui,
+                &icon_text(icon::FOLDER_OPEN, "Folder"),
                 instance.map(|instance| instance.path.as_path()),
             );
         });
@@ -285,6 +295,14 @@ fn status_bar(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action>) {
             },
         };
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let ram = memory_stats::memory_stats().map_or(EMPTY_CELL.to_string(), |stats| {
+                humansize::format_size(stats.physical_mem, humansize::BINARY)
+            });
+            ui.label(icon_text(icon::MEMORY, &ram))
+                .on_hover_text("RAM used by this app");
+            // keep the RAM display current while idle
+            ui.ctx().request_repaint_after(RAM_REFRESH_INTERVAL);
+            ui.separator();
             ui.label(icon_text(
                 icon::STACK,
                 &format!("{} instances", state.instances.len()),
@@ -308,32 +326,337 @@ fn status_bar(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action>) {
     });
 }
 
-fn install_list(ui: &mut Ui, state: &AppState) {
-    egui::ScrollArea::vertical().show(ui, |ui| {
-        state.installs.values().for_each(|install| {
-            ui.horizontal(|ui| {
-                install_label(ui, install, false);
-                ui.weak(install.size());
+/// Left column label of a details grid, never truncated.
+fn detail_key(ui: &mut Ui, text: &str) {
+    ui.add(egui::Label::new(text).extend());
+}
+
+/// Key/value grid, the key column has a minimum width so stacked grids line up.
+fn details_grid(id: &str) -> egui::Grid {
+    egui::Grid::new(id)
+        .num_columns(2)
+        .min_col_width(DETAILS_KEY_MIN_WIDTH)
+}
+
+/// Bordered box below the tab content.
+fn details_panel(ui: &mut Ui, id: &str, add_contents: impl FnOnce(&mut Ui)) {
+    egui::Panel::bottom(id)
+        .frame(egui::Frame::NONE)
+        .show_separator_line(false)
+        .show(ui, |ui| {
+            egui::Frame::group(ui.style())
+                .outer_margin(DETAILS_MARGIN)
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    // long values like paths would widen the panel past the tab
+                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+                    add_contents(ui);
+                });
+        });
+}
+
+fn installs(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action>) {
+    let selected = state.selected_install();
+    if let Some(install) = selected {
+        details_panel(ui, "install_details", |ui| {
+            install_details(ui, state, install)
+        });
+    }
+    egui::CentralPanel::default()
+        .frame(egui::Frame::NONE)
+        .show(ui, |ui| install_table(ui, state, selected, actions));
+}
+
+fn install_table(
+    ui: &mut Ui,
+    state: &AppState,
+    selected: Option<&Install>,
+    actions: &mut Vec<Action>,
+) {
+    let mut installs: Vec<&Install> = state.installs.values().collect();
+    installs.sort_by(|a, b| a.id.cmp(&b.id));
+    let row_height = ui.spacing().interact_size.y;
+    // selectable labels take the click, rows would not get selected
+    ui.style_mut().interaction.selectable_labels = false;
+    TableBuilder::new(ui)
+        .striped(true)
+        .sense(egui::Sense::click())
+        .cell_layout(Layout::left_to_right(Align::Center))
+        .column(Column::remainder())
+        .columns(Column::auto().resizable(false), 3)
+        .header(row_height, |mut header| {
+            ["Install", "Version", "Size", ""]
+                .into_iter()
+                .for_each(|title| {
+                    header.col(|ui| {
+                        ui.strong(title);
+                    });
+                });
+        })
+        .body(|body| {
+            body.rows(row_height, installs.len(), |mut row| {
+                let install = installs[row.index()];
+                row.set_selected(selected.is_some_and(|selected| selected.id == install.id));
+                row.col(|ui| {
+                    install_label(ui, install, false);
+                });
+                row.col(|ui| {
+                    ui.weak(game_version(install).unwrap_or(EMPTY_CELL));
+                });
+                row.col(|ui| {
+                    ui.weak(install.size.as_deref().unwrap_or(EMPTY_CELL));
+                });
+                row.col(|ui| {
+                    // square icon button
+                    ui.spacing_mut().button_padding.x = ui.spacing().button_padding.y;
+                    open_button(ui, icon::FOLDER_OPEN, Some(&install.path))
+                        .on_hover_text("open folder");
+                });
+                if row.response().clicked() {
+                    actions.push(Action::SelectInstall(install.id.clone()));
+                }
             });
+        });
+}
+
+fn install_details(ui: &mut Ui, state: &AppState, install: &Install) {
+    ui.label(RichText::new(&install.id).heading().strong());
+    let (status, color) = install_status(ui.visuals(), &install.state);
+    let used_by: Vec<&Instance> = state
+        .instances
+        .values()
+        .filter(|instance| instance.install_id.as_ref() == Some(&install.id))
+        .collect();
+    details_grid("install_details_grid").show(ui, |ui| {
+        detail_key(ui, "Path");
+        path_link(ui, &install.path);
+        ui.end_row();
+        detail_key(ui, "Size");
+        ui.label(install.size.as_deref().unwrap_or(EMPTY_CELL));
+        ui.end_row();
+        detail_key(ui, "Game Version");
+        ui.label(game_version(install).unwrap_or(EMPTY_CELL));
+        ui.end_row();
+        detail_key(ui, "Status");
+        ui.colored_label(color, status);
+        ui.end_row();
+        // one grid row per instance, grid cells are always centered vertically
+        detail_key(ui, &format!("Used by ({})", used_by.len()));
+        if used_by.is_empty() {
+            ui.label(EMPTY_CELL);
+            ui.end_row();
+        }
+        // TODO: clicking an instance focuses the instances tab and highlights it there,
+        // without making it the global active instance
+        let (shown, hidden) = used_by.split_at(used_by.len().min(USED_BY_MAX_ROWS));
+        shown.iter().enumerate().for_each(|(i, instance)| {
+            if i > 0 {
+                ui.label("");
+            }
+            ui.label(icon_text(icon::STACK, &instance.name));
+            ui.end_row();
+        });
+        if !hidden.is_empty() {
+            let names: Vec<&str> = hidden
+                .iter()
+                .map(|instance| instance.name.as_str())
+                .collect();
+            ui.label("");
+            ui.weak(format!("+{} more", hidden.len()))
+                .on_hover_text(names.join("\n"));
+            ui.end_row();
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            // TODO: delete install, ask for confirmation
+            delete_button(ui).on_hover_text("delete install");
         });
     });
 }
 
-fn instance_list(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action>) {
+fn instances(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action>, draft: &mut InstanceDraft) {
+    let selected = state.selected_instance();
+    if let Some(instance) = selected {
+        details_panel(ui, "instance_details", |ui| {
+            instance_details(ui, state, instance, actions, draft)
+        });
+    }
+    egui::CentralPanel::default()
+        .frame(egui::Frame::NONE)
+        .show(ui, |ui| instance_table(ui, state, selected, actions));
+}
+
+fn instance_table(
+    ui: &mut Ui,
+    state: &AppState,
+    selected: Option<&Instance>,
+    actions: &mut Vec<Action>,
+) {
+    let mut instances: Vec<&Instance> = state.instances.values().collect();
+    instances.sort_by(|a, b| a.name.cmp(&b.name));
     let active_id = state.active().map(|instance| &instance.id);
-    egui::ScrollArea::vertical().show(ui, |ui| {
-        state.instances.iter().for_each(|(id, instance)| {
-            ui.horizontal(|ui| {
-                if ui
-                    .selectable_label(active_id == Some(id), &instance.name)
-                    .clicked()
-                {
-                    actions.push(Action::SelectInstance(id.clone()));
+    let row_height = ui.spacing().interact_size.y;
+    // selectable labels take the click, rows would not get selected
+    ui.style_mut().interaction.selectable_labels = false;
+    TableBuilder::new(ui)
+        .striped(true)
+        .sense(egui::Sense::click())
+        .cell_layout(Layout::left_to_right(Align::Center))
+        .column(Column::auto().resizable(false))
+        .column(Column::remainder())
+        .columns(Column::auto().resizable(false), 3)
+        .header(row_height, |mut header| {
+            ["", "Instance", "Install", "Size", ""]
+                .into_iter()
+                .for_each(|title| {
+                    header.col(|ui| {
+                        ui.strong(title);
+                    });
+                });
+        })
+        .body(|body| {
+            body.rows(row_height, instances.len(), |mut row| {
+                let instance = instances[row.index()];
+                row.set_selected(selected.is_some_and(|selected| selected.id == instance.id));
+                row.col(|ui| {
+                    if ui
+                        .radio(active_id == Some(&instance.id), "")
+                        .on_hover_text("set active")
+                        .clicked()
+                    {
+                        actions.push(Action::SetActiveInstance(instance.id.clone()));
+                        actions.push(Action::SelectInstance(instance.id.clone()));
+                    }
+                });
+                row.col(|ui| {
+                    ui.label(&instance.name);
+                });
+                row.col(|ui| {
+                    instance_install_label(
+                        ui,
+                        instance.install_id.as_deref(),
+                        state.install_of(instance),
+                    );
+                });
+                row.col(|ui| {
+                    ui.weak(instance.size.as_deref().unwrap_or(EMPTY_CELL));
+                });
+                row.col(|ui| {
+                    // square icon buttons
+                    ui.spacing_mut().button_padding.x = ui.spacing().button_padding.y;
+                    open_button(ui, icon::FOLDER_OPEN, Some(&instance.path))
+                        .on_hover_text("open folder");
+                    open_button(ui, icon::PUZZLE_PIECE, Some(&instance.mods_path()))
+                        .on_hover_text("open mods folder");
+                });
+                if row.response().clicked() {
+                    actions.push(Action::SelectInstance(instance.id.clone()));
                 }
-                ui.weak(instance.install_id.as_deref().unwrap_or("no install"));
             });
         });
+}
+
+fn instance_details(
+    ui: &mut Ui,
+    state: &AppState,
+    instance: &Instance,
+    actions: &mut Vec<Action>,
+    draft: &mut InstanceDraft,
+) {
+    if draft.id != instance.id {
+        *draft = InstanceDraft::from_instance(instance);
+    }
+    let saved = InstanceDraft::from_instance(instance);
+    let install = state.install_of(instance);
+    let is_active = state
+        .active()
+        .is_some_and(|active| active.id == instance.id);
+    let changed = *draft != saved;
+    ui.horizontal(|ui| {
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if ui
+                .add_enabled(
+                    changed && !draft.name.trim().is_empty(),
+                    egui::Button::new(icon_text(icon::FLOPPY_DISK, "Save")),
+                )
+                .clicked()
+            {
+                actions.push(Action::SaveInstance {
+                    id: instance.id.clone(),
+                    name: draft.name.trim().to_string(),
+                    install_id: draft.install_id.clone(),
+                });
+            }
+            if ui
+                .add_enabled(
+                    changed,
+                    egui::Button::new(icon_text(icon::ARROW_COUNTER_CLOCKWISE, "Reset")),
+                )
+                .clicked()
+            {
+                *draft = saved;
+            }
+            ui.add(
+                egui::TextEdit::singleline(&mut draft.name)
+                    .font(egui::TextStyle::Heading)
+                    .hint_text("instance name")
+                    .desired_width(f32::INFINITY),
+            );
+        });
     });
+    details_grid("instance_form_grid").show(ui, |ui| {
+        detail_key(ui, "Install");
+        ui.horizontal(|ui| install_select(ui, state, draft));
+        ui.end_row();
+    });
+    ui.separator();
+    details_grid("instance_details_grid").show(ui, |ui| {
+        detail_key(ui, "Path");
+        path_link(ui, &instance.path);
+        ui.end_row();
+        detail_key(ui, "Size");
+        ui.label(instance.size.as_deref().unwrap_or(EMPTY_CELL));
+        ui.end_row();
+    });
+    ui.horizontal(|ui| {
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if play_button(ui, install.is_some_and(Install::can_launch)).clicked() {
+                actions.push(Action::Launch(instance.id.clone()));
+            }
+            if ui
+                .add_enabled(!is_active, egui::Button::new("Set active"))
+                .on_hover_text("use in the toolbar")
+                .clicked()
+            {
+                actions.push(Action::SetActiveInstance(instance.id.clone()));
+            }
+        });
+    });
+}
+
+/// Install picker for the draft with the colored status of the picked install.
+fn install_select(ui: &mut Ui, state: &AppState, draft: &mut InstanceDraft) {
+    let mut installs: Vec<&String> = state.installs.keys().collect();
+    installs.sort();
+    egui::ComboBox::from_id_salt("instance_install")
+        .selected_text(draft.install_id.as_deref().unwrap_or(NO_INSTALL))
+        .show_ui(ui, |ui| {
+            ui.selectable_value(&mut draft.install_id, None, NO_INSTALL);
+            installs.into_iter().for_each(|id| {
+                ui.selectable_value(&mut draft.install_id, Some(id.clone()), id);
+            });
+        });
+    match draft.install_id.as_ref().map(|id| state.installs.get(id)) {
+        Some(Some(install)) => {
+            let (status, color) = install_status(ui.visuals(), &install.state);
+            ui.colored_label(color, status);
+        }
+        Some(None) => {
+            ui.colored_label(ui.visuals().error_fg_color, "install not found");
+        }
+        None => {}
+    }
 }
 
 fn news(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action>, markdown: &mut CommonMarkCache) {

@@ -27,7 +27,7 @@ pub struct Install {
     pub id: String,
     pub state: State,
     pub path: PathBuf,
-    size: Option<String>,
+    pub size: Option<String>,
 }
 
 pub type Installs = IndexMap<String, Install>;
@@ -98,28 +98,8 @@ impl Install {
         self.size = get_folder_size(&self.path);
     }
 
-    pub fn is_valid(&self) -> bool {
-        matches!(self.state, State::Valid { .. })
-    }
-
     pub fn can_launch(&self) -> bool {
         !matches!(self.state, State::MissingExecutable)
-    }
-
-    pub fn game_version(&self) -> &str {
-        match self.state {
-            State::Valid {
-                ref game_version, ..
-            } => game_version,
-            _ => "—",
-        }
-    }
-
-    pub fn size(&self) -> &str {
-        match self.size {
-            Some(ref size) => size,
-            None => "—",
-        }
     }
 }
 

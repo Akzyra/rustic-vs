@@ -122,10 +122,6 @@ impl Instance {
     pub fn mods_path(&self) -> PathBuf {
         self.path.join(MODS_DIR_NAME)
     }
-
-    pub fn size(&self) -> &str {
-        self.size.as_deref().unwrap_or("—")
-    }
 }
 
 pub fn load_instances(cwd: &Path) -> Instances {

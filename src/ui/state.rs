@@ -47,12 +47,37 @@ pub enum NewsFeed {
     Failed(String),
 }
 
+/// Editable copy of the selected instance, owned by the UI.
+#[derive(Default, PartialEq)]
+pub struct InstanceDraft {
+    pub id: String,
+    pub name: String,
+    pub install_id: Option<String>,
+}
+
+impl InstanceDraft {
+    pub fn from_instance(instance: &Instance) -> Self {
+        Self {
+            id: instance.id.clone(),
+            name: instance.name.clone(),
+            install_id: instance.install_id.clone(),
+        }
+    }
+}
+
 /// State changes requested by the UI, applied after the frame is drawn.
 pub enum Action {
     Refresh,
     LoadNews,
+    SetActiveInstance(String),
     SelectInstance(String),
+    SelectInstall(String),
     Launch(String),
+    SaveInstance {
+        id: String,
+        name: String,
+        install_id: Option<String>,
+    },
     SetTheme(Theme),
     ResetLayout,
     FocusTab(Tab),
@@ -64,6 +89,10 @@ pub struct AppState {
     pub installs: Installs,
     pub instances: Instances,
     pub news: NewsFeed,
+    /// id of the install shown in the details panel, not persisted
+    pub selected_install: Option<String>,
+    /// id of the instance shown in the details panel, not persisted
+    pub selected_instance: Option<String>,
 }
 
 impl AppState {
@@ -74,6 +103,8 @@ impl AppState {
             installs: load_installs(cwd),
             instances: load_instances(cwd),
             news: NewsFeed::Loaded(Vec::new()),
+            selected_install: None,
+            selected_instance: None,
         }
     }
 
@@ -81,8 +112,23 @@ impl AppState {
         match action {
             Action::Refresh => self.reload(),
             Action::LoadNews => self.news = load_news(),
-            Action::SelectInstance(id) => self.settings.active_instance = Some(id),
+            Action::SetActiveInstance(id) => self.settings.active_instance = Some(id),
+            Action::SelectInstance(id) => self.selected_instance = Some(id),
+            Action::SelectInstall(id) => self.selected_install = Some(id),
             Action::Launch(id) => self.launch(&id),
+            Action::SaveInstance {
+                id,
+                name,
+                install_id,
+            } => {
+                if let Some(instance) = self.instances.get_mut(&id) {
+                    instance.name = name;
+                    instance.install_id = install_id;
+                    if let Err(e) = instance.save() {
+                        log::error!("saving `{id}` failed: {e}");
+                    }
+                }
+            }
             Action::SetTheme(theme) => self.settings.theme = theme,
             // dock layout is owned by the app
             Action::FocusTab(_) | Action::ResetLayout => {}
@@ -130,6 +176,23 @@ impl AppState {
             .active_instance
             .as_ref()
             .and_then(|id| self.instances.get(id))
+    }
+
+    /// Selected instance, falls back to the active one, then the first by name.
+    pub fn selected_instance(&self) -> Option<&Instance> {
+        self.selected_instance
+            .as_ref()
+            .and_then(|id| self.instances.get(id))
+            .or_else(|| self.active())
+            .or_else(|| self.instances.values().min_by(|a, b| a.name.cmp(&b.name)))
+    }
+
+    /// Selected install, falls back to the first by id.
+    pub fn selected_install(&self) -> Option<&Install> {
+        self.selected_install
+            .as_ref()
+            .and_then(|id| self.installs.get(id))
+            .or_else(|| self.installs.values().min_by(|a, b| a.id.cmp(&b.id)))
     }
 
     pub fn install_of(&self, instance: &Instance) -> Option<&Install> {
