@@ -1,42 +1,47 @@
+<!-- markdownlint-disable-next-line heading-style -->
 Rustic
 ![status](https://img.shields.io/badge/Status-Mockup-red?style=for-the-badge)
 [![license](https://img.shields.io/github/license/akzyra/rustic-vs?style=for-the-badge)](LICENSE)
 ===========
 
-> **AI usage:** I use AI since it is a helpful tool, **but this project is not vibe-coded or slop!**  
-> I mostly ask AI for the best practice or solutions for rust annoyances.  
-> Commits prefixed with the robot emoji 🤖 are written in larger parts with AI: mostly for refactoring, fixes, tests, etc.
+Basic instance and mod manager for Vintage Story.  
+Redone twice because I cannot decide what is good.
 
-~~Basic instance and mod manager for Vintage Story.~~   
-Just a basic, barely functional mockup for now.
+> `Commits prefixed with the robot emoji 🤖 are written in larger parts with AI: complex changes, refactoring, fixes, tests, etc.`  
+> **AI usage:** I strongly use AI since it is a helpful tool and this would never get finished otherwise. <sup>(see gap may-25 to aug-26...)</sup>  
+> This project is not vibe-coded or slop. I try very hard and review all commits.  
+> Claude is just better than me in "best practice Rust" 🤷‍♂️  
 
-## !! VERY WIP² !!
-
-Redoing everything with [egui](https://github.com/emilk/egui)...
 
 ## Features
 
-- RSS Feed - *preview needs to be properly implemented, titles only* (had to many issues with images, embed, ...)
-- Download and manage VS versions
-- _TODO: Manage multiple instances, each standalone with its mods and configs_
-- _TODO: Download and update from the official ModDB_
+- [x] compact and customizable tab layout, side by side, whatevery you want
+- [x] VS Newsfeed from RSS
+  + _GIFs do not play due to memory and lag issues, video cannot be shown_
+- [x] Install and manage multiple VS versions
+- [ ] Manage multiple instances, each standalone with its mods and configs
+  + [ ] create new instances
+  + [x] basic edit functions
+  + [ ] extended edit functions and notices
+  + [ ] basic mod management
+- [ ] ModDB downloads
+  + [ ] basic downloads
+  + [ ] download required deps
+  + [ ] update or change version of mods
+
 
 ## Screenshots
 
-### Download new Vintage Story versions
-<a href="screenshot_add.png">
-  <img alt="Add Version popup with unstable versions select" src="screenshot_add.png" width="400"/>
+<a href="screenshot.png">
+  <img alt="compact egui rework" src="screenshot.png" width="400"/>
 </a>
-<a href="screenshot_add2.png">
-  <img alt="Add Version popup showing unpack progress" src="screenshot_add2.png" width="400"/>
-</a>
+
 
 ## Thanks to
 
-* [egui](https://github.com/emilk/egui) is a great and compact immediate mode GUI
-* [Freya](https://github.com/marc2332/freya) is a very cool Rust UI, just not what I feel is right for Rustic
-* [Lucide](https://lucide.dev/icons/) is a nice icon set, included in Freya
-* [inno](https://github.com/russellbanks/inno) avoids having to run installers, no registry pollution
+- [egui](https://github.com/emilk/egui) is a great and compact immediate mode GUI
+- [Freya](https://github.com/marc2332/freya) is a very cool Rust UI, just not what I feel is right for Rustic
+- [inno](https://github.com/russellbanks/inno) avoids having to run installers, no registry pollution
 
 ## License
 
