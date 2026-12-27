@@ -14,7 +14,10 @@ use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
 use egui_dock::{DockArea, DockState, TabViewer};
 use egui_extras::{Column, TableBuilder};
 use egui_phosphor::regular as icon;
-use state::{Action, AppState, InstanceDraft, NewsFeed, Tab, default_layout};
+use state::{
+    Action, AppState, Fetch, InstallStage, InstallTask, InstanceDraft, NewsFeed, Tab,
+    default_layout,
+};
 use std::path::Path;
 use std::time::Duration;
 
@@ -32,6 +35,7 @@ const DETAILS_KEY_MIN_WIDTH: f32 = 60.0;
 const DETAILS_MARGIN: egui::Margin = egui::Margin::same(4);
 /// instances listed in install details before collapsing the rest
 const USED_BY_MAX_ROWS: usize = 4;
+const LATEST_VERSION: &str = "latest";
 const NO_INSTALL: &str = "no install";
 const NEWS_DATE_FORMAT: &str = "%Y-%m-%d";
 /// placeholder for missing table values
@@ -63,12 +67,13 @@ pub fn run(cwd: &Path) -> eframe::Result {
                 .options_mut(|options| options.reduce_texture_memory = true);
             cc.egui_ctx.set_theme(egui_theme(&state.settings.theme));
             state.apply(Action::LoadNews);
+            state.apply(Action::LoadVersions);
             Ok(Box::new(RusticApp {
                 layout: state.settings.ui.layout.clone(),
                 state,
                 markdown: CommonMarkCache::default(),
                 instance_draft: InstanceDraft::default(),
-                install_filter: String::new(),
+                installs_tab: InstallsTab::default(),
                 instance_filter: String::new(),
             }))
         }),
@@ -88,7 +93,7 @@ struct RusticApp {
     layout: DockState<Tab>,
     markdown: CommonMarkCache,
     instance_draft: InstanceDraft,
-    install_filter: String,
+    installs_tab: InstallsTab,
     instance_filter: String,
 }
 
@@ -152,7 +157,7 @@ impl eframe::App for RusticApp {
                             actions: &mut actions,
                             markdown: &mut self.markdown,
                             instance_draft: &mut self.instance_draft,
-                            install_filter: &mut self.install_filter,
+                            installs_tab: &mut self.installs_tab,
                             instance_filter: &mut self.instance_filter,
                         },
                     );
@@ -195,7 +200,7 @@ struct Tabs<'a> {
     actions: &'a mut Vec<Action>,
     markdown: &'a mut CommonMarkCache,
     instance_draft: &'a mut InstanceDraft,
-    install_filter: &'a mut String,
+    installs_tab: &'a mut InstallsTab,
     instance_filter: &'a mut String,
 }
 
@@ -231,7 +236,7 @@ impl TabViewer for Tabs<'_> {
                 self.instance_draft,
                 self.instance_filter,
             ),
-            Tab::Installs => installs(ui, self.state, self.actions, self.install_filter),
+            Tab::Installs => installs(ui, self.state, self.actions, self.installs_tab),
             Tab::News => news(ui, self.state, self.actions, self.markdown),
             Tab::Settings => settings(ui, self.state, self.actions),
         }
@@ -404,20 +409,244 @@ fn details_panel(ui: &mut Ui, id: &str, add_contents: impl FnOnce(&mut Ui)) {
         });
 }
 
-fn installs(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action>, filter: &mut String) {
+/// UI state of the installs tab, kept while the app runs.
+#[derive(Default)]
+struct InstallsTab {
+    filter: String,
+    view: InstallsView,
+}
+
+#[derive(Default)]
+enum InstallsView {
+    #[default]
+    List,
+    Add(AddInstallDraft),
+}
+
+/// Inputs of the add install form.
+struct AddInstallDraft {
+    id: String,
+    /// id follows the selected version until the user types one
+    auto_id: bool,
+    /// `None` is the latest version
+    version: Option<String>,
+    show_unstable: bool,
+    /// download was started from this form
+    started: bool,
+}
+
+impl Default for AddInstallDraft {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            auto_id: true,
+            version: None,
+            show_unstable: false,
+            started: false,
+        }
+    }
+}
+
+fn installs(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action>, tab: &mut InstallsTab) {
+    let draft = match &mut tab.view {
+        InstallsView::Add(draft) => draft,
+        InstallsView::List => {
+            install_list(ui, state, actions, tab);
+            return;
+        }
+    };
+    if add_install_form(ui, state, actions, draft) {
+        tab.view = InstallsView::List;
+    }
+}
+
+fn install_list(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action>, tab: &mut InstallsTab) {
     let selected = state.selected_install();
     if let Some(install) = selected {
         details_panel(ui, "install_details", |ui| {
-            install_details(ui, state, install)
+            install_details(ui, state, install, actions)
         });
     }
     egui::CentralPanel::default()
         .frame(egui::Frame::NONE)
         .show(ui, |ui| {
-            // TODO: add install, download or import
-            let _ = filter_row(ui, filter);
-            install_table(ui, state, selected, filter, actions);
+            if filter_row(ui, &mut tab.filter).clicked() {
+                tab.view = InstallsView::Add(AddInstallDraft::default());
+            }
+            install_table(ui, state, selected, &tab.filter, actions);
         });
+}
+
+/// Add install form, returns true to go back to the list.
+fn add_install_form(
+    ui: &mut Ui,
+    state: &AppState,
+    actions: &mut Vec<Action>,
+    draft: &mut AddInstallDraft,
+) -> bool {
+    let task = state.install_task.as_ref().filter(|_| draft.started);
+    if draft.started && task.is_none() {
+        // finished, the new install is selected in the list
+        return true;
+    }
+    let running = task.is_some_and(|task| task.result.is_loading());
+
+    // "latest" resolves to the newest listed version
+    let version = match &state.versions {
+        Fetch::Loaded(downloads) => draft.version.clone().or_else(|| {
+            downloads
+                .get_versions(draft.show_unstable)
+                .into_iter()
+                .next()
+        }),
+        _ => None,
+    };
+    if draft.auto_id
+        && let Some(version) = &version
+    {
+        draft.id.clone_from(version);
+    }
+    // compare the folder name `Install::create` will use
+    let folder_name = filenamify::filenamify(&draft.id);
+    let id_error = state
+        .installs
+        .keys()
+        .any(|id| id.eq_ignore_ascii_case(&folder_name))
+        .then_some("install id already used");
+
+    let mut back = false;
+    ui.horizontal(|ui| {
+        back |= ui
+            .add_enabled(
+                !running,
+                egui::Button::new(icon_text(icon::ARROW_LEFT, "Back")),
+            )
+            .clicked();
+        ui.strong("Add install");
+    });
+    ui.separator();
+    ui.add_enabled_ui(!running, |ui| {
+        add_install_inputs(ui, state, actions, draft, id_error)
+    });
+    if let Some(task) = task {
+        install_progress(ui, task);
+    }
+    ui.horizontal(|ui| {
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let can_download =
+                !running && !draft.id.trim().is_empty() && id_error.is_none() && version.is_some();
+            if ui
+                .add_enabled(
+                    can_download,
+                    egui::Button::new(icon_text(icon::DOWNLOAD_SIMPLE, "Download")),
+                )
+                .clicked()
+                && let Some(version) = version
+            {
+                draft.started = true;
+                actions.push(Action::DownloadInstall {
+                    id: draft.id.trim().to_string(),
+                    version,
+                    unstable: draft.show_unstable,
+                });
+            }
+            back |= ui
+                .add_enabled(!running, egui::Button::new("Cancel"))
+                .clicked();
+        });
+    });
+    back
+}
+
+/// Progress of a running install task, or its error.
+fn install_progress(ui: &mut Ui, task: &InstallTask) {
+    if let Fetch::Failed(e) = &task.result {
+        ui.colored_label(
+            ui.visuals().error_fg_color,
+            icon_text(icon::WARNING, &format!("install failed: {e}")),
+        );
+        return;
+    }
+    let (stage, progress) = &*task.progress.borrow();
+    let fraction = match progress.bytes_total {
+        0 => 0.0,
+        total => progress.bytes_written as f32 / total as f32,
+    };
+    let stage = match stage {
+        InstallStage::Downloading => "Downloading",
+        InstallStage::Unpacking => "Unpacking",
+    };
+    ui.label(format!(
+        "{stage} {} / {}",
+        humansize::format_size(progress.bytes_written, humansize::BINARY),
+        humansize::format_size(progress.bytes_total, humansize::BINARY),
+    ));
+    ui.add(
+        egui::ProgressBar::new(fraction)
+            .show_percentage()
+            .animate(true),
+    );
+    ui.add(egui::Label::new(RichText::new(&progress.current_file).weak()).truncate());
+}
+
+fn add_install_inputs(
+    ui: &mut Ui,
+    state: &AppState,
+    actions: &mut Vec<Action>,
+    draft: &mut AddInstallDraft,
+    id_error: Option<&str>,
+) {
+    details_grid("add_install_grid").show(ui, |ui| {
+        detail_key(ui, "Install ID");
+        let id_input = ui.add(
+            egui::TextEdit::singleline(&mut draft.id)
+                .hint_text("folder name")
+                .desired_width(f32::INFINITY),
+        );
+        if id_input.changed() {
+            draft.auto_id = draft.id.is_empty();
+        }
+        ui.end_row();
+        if let Some(error) = id_error {
+            ui.label("");
+            ui.colored_label(ui.visuals().warn_fg_color, icon_text(icon::WARNING, error));
+            ui.end_row();
+        }
+        detail_key(ui, "Game Version");
+        ui.horizontal(|ui| {
+            match &state.versions {
+                Fetch::Loading(_) => {
+                    ui.spinner();
+                    ui.weak("loading versions...");
+                }
+                Fetch::Failed(e) => {
+                    ui.colored_label(ui.visuals().error_fg_color, e);
+                    if ui
+                        .button(icon_text(icon::ARROWS_CLOCKWISE, "Retry"))
+                        .clicked()
+                    {
+                        actions.push(Action::LoadVersions);
+                    }
+                }
+                Fetch::Loaded(downloads) => {
+                    egui::ComboBox::from_id_salt("add_install_version")
+                        .selected_text(draft.version.as_deref().unwrap_or(LATEST_VERSION))
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut draft.version, None, LATEST_VERSION);
+                            downloads
+                                .get_versions(draft.show_unstable)
+                                .into_iter()
+                                .for_each(|version| {
+                                    let text = version.clone();
+                                    ui.selectable_value(&mut draft.version, Some(version), text);
+                                });
+                        });
+                }
+            }
+            ui.checkbox(&mut draft.show_unstable, "Show unstable");
+        });
+        ui.end_row();
+    });
 }
 
 fn install_table(
@@ -478,7 +707,7 @@ fn install_table(
         });
 }
 
-fn install_details(ui: &mut Ui, state: &AppState, install: &Install) {
+fn install_details(ui: &mut Ui, state: &AppState, install: &Install, actions: &mut Vec<Action>) {
     ui.label(RichText::new(&install.id).heading().strong());
     let (status, color) = install_status(ui.visuals(), &install.state);
     let used_by: Vec<&Instance> = state
@@ -528,8 +757,9 @@ fn install_details(ui: &mut Ui, state: &AppState, install: &Install) {
     });
     ui.horizontal(|ui| {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            // TODO: delete install, ask for confirmation
-            delete_button(ui).on_hover_text("delete install");
+            if delete_button(ui, &install.id, "delete the install folder") {
+                actions.push(Action::DeleteInstall(install.id.clone()));
+            }
         });
     });
 }

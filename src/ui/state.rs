@@ -2,12 +2,16 @@ use crate::core::install::{Install, Installs, load_installs};
 use crate::core::instance::{Instance, Instances, load_instances};
 use crate::core::settings::{Settings, Theme, load_settings};
 use crate::core::utils::launch_game;
-use crate::vs::api::{FeedEntry, load_news_feed};
+use crate::vs::api::{Downloads, FeedEntry, load_news_feed, load_versions};
+use crate::vs::{Progress, download_vs, unpack_vs};
 use egui_dock::DockState;
 use serde::{Deserialize, Serialize};
+use std::error::Error;
+use std::fmt::Display;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use tokio::sync::watch;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Tab {
@@ -41,10 +45,77 @@ pub fn default_layout() -> DockState<Tab> {
     DockState::new(TABS.to_vec())
 }
 
-pub enum NewsFeed {
-    Loading(Receiver<Result<Vec<FeedEntry>, String>>),
-    Loaded(Vec<FeedEntry>),
+/// Result of a background task, polled by the UI.
+pub enum Fetch<T> {
+    Loading(Receiver<Result<T, String>>),
+    Loaded(T),
     Failed(String),
+}
+
+impl<T: Send + 'static> Fetch<T> {
+    /// Runs `task` in the background, `name` is used in logs and errors.
+    fn spawn<E: Display>(
+        name: &'static str,
+        task: impl Future<Output = Result<T, E>> + Send + 'static,
+    ) -> Self {
+        let (tx, rx) = channel();
+        tokio::spawn(async move {
+            let result = task.await.map_err(|e| {
+                log::error!("failed to load {name}: {e}");
+                e.to_string()
+            });
+            // receiver is gone if it was reloaded meanwhile
+            let _ = tx.send(result);
+        });
+        Self::Loading(rx)
+    }
+
+    /// Runs blocking `task` on a worker thread, `name` is used in logs and errors.
+    fn spawn_blocking<E: Display>(
+        name: &'static str,
+        task: impl FnOnce() -> Result<T, E> + Send + 'static,
+    ) -> Self {
+        let (tx, rx) = channel();
+        tokio::task::spawn_blocking(move || {
+            let result = task().map_err(|e| {
+                log::error!("failed to {name}: {e}");
+                e.to_string()
+            });
+            let _ = tx.send(result);
+        });
+        Self::Loading(rx)
+    }
+
+    fn poll(&mut self) {
+        if let Self::Loading(rx) = self {
+            *self = match rx.try_recv() {
+                Ok(Ok(value)) => Self::Loaded(value),
+                Ok(Err(e)) => Self::Failed(e),
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => Self::Failed("task stopped".to_string()),
+            };
+        }
+    }
+
+    pub fn is_loading(&self) -> bool {
+        matches!(self, Self::Loading(_))
+    }
+}
+
+pub type NewsFeed = Fetch<Vec<FeedEntry>>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstallStage {
+    Downloading,
+    Unpacking,
+}
+
+/// Download and unpack of a new install.
+pub struct InstallTask {
+    pub id: String,
+    /// latest progress, the callbacks overwrite it
+    pub progress: watch::Receiver<(InstallStage, Progress)>,
+    pub result: Fetch<()>,
 }
 
 /// Editable copy of the selected instance, owned by the UI.
@@ -69,10 +140,17 @@ impl InstanceDraft {
 pub enum Action {
     Refresh,
     LoadNews,
+    LoadVersions,
     SetActiveInstance(String),
     SelectInstance(String),
     SelectInstall(String),
     Launch(String),
+    DeleteInstall(String),
+    DownloadInstall {
+        id: String,
+        version: String,
+        unstable: bool,
+    },
     SaveInstance {
         id: String,
         name: String,
@@ -89,6 +167,10 @@ pub struct AppState {
     pub installs: Installs,
     pub instances: Instances,
     pub news: NewsFeed,
+    /// available game versions, loaded on startup and refresh
+    pub versions: Fetch<Downloads>,
+    /// running or failed install download, removed on success
+    pub install_task: Option<InstallTask>,
     /// id of the install shown in the details panel, not persisted
     pub selected_install: Option<String>,
     /// id of the instance shown in the details panel, not persisted
@@ -103,6 +185,8 @@ impl AppState {
             installs: load_installs(cwd),
             instances: load_instances(cwd),
             news: NewsFeed::Loaded(Vec::new()),
+            versions: Fetch::Loaded(Downloads::default()),
+            install_task: None,
             selected_install: None,
             selected_instance: None,
         }
@@ -110,12 +194,30 @@ impl AppState {
 
     pub fn apply(&mut self, action: Action) {
         match action {
-            Action::Refresh => self.reload(),
-            Action::LoadNews => self.news = load_news(),
+            Action::Refresh => {
+                self.reload();
+                self.apply(Action::LoadVersions);
+            }
+            Action::LoadNews => self.news = Fetch::spawn("news feed", load_news_feed()),
+            Action::LoadVersions => self.versions = Fetch::spawn("versions", load_versions()),
             Action::SetActiveInstance(id) => self.settings.active_instance = Some(id),
             Action::SelectInstance(id) => self.selected_instance = Some(id),
             Action::SelectInstall(id) => self.selected_install = Some(id),
             Action::Launch(id) => self.launch(&id),
+            Action::DownloadInstall {
+                id,
+                version,
+                unstable,
+            } => self.download_install(id, version, unstable),
+            Action::DeleteInstall(id) => {
+                if let Some(install) = self.installs.get(&id) {
+                    match std::fs::remove_dir_all(&install.path) {
+                        Ok(()) => log::info!("deleted install `{id}`"),
+                        Err(e) => log::error!("deleting install `{id}` failed: {e}"),
+                    }
+                }
+                self.installs = load_installs(&self.cwd);
+            }
             Action::SaveInstance {
                 id,
                 name,
@@ -137,20 +239,51 @@ impl AppState {
 
     /// Background work is running, the UI polls for results while this is true.
     pub fn is_busy(&self) -> bool {
-        matches!(self.news, NewsFeed::Loading(_))
+        self.news.is_loading()
+            || self.versions.is_loading()
+            || self
+                .install_task
+                .as_ref()
+                .is_some_and(|task| task.result.is_loading())
     }
 
     pub fn poll(&mut self) {
-        if let NewsFeed::Loading(rx) = &self.news {
-            self.news = match rx.try_recv() {
-                Ok(Ok(entries)) => NewsFeed::Loaded(entries),
-                Ok(Err(e)) => NewsFeed::Failed(e),
-                Err(TryRecvError::Empty) => return,
-                Err(TryRecvError::Disconnected) => {
-                    NewsFeed::Failed("news task stopped".to_string())
-                }
-            };
+        self.news.poll();
+        self.versions.poll();
+        if let Some(task) = &mut self.install_task {
+            task.result.poll();
+            if let Fetch::Loaded(()) = task.result {
+                self.selected_install = Some(task.id.clone());
+                self.install_task = None;
+                self.installs = load_installs(&self.cwd);
+            }
         }
+    }
+
+    fn download_install(&mut self, id: String, version: String, unstable: bool) {
+        let info = match &self.versions {
+            Fetch::Loaded(downloads) => downloads.get_info(unstable, &version, crate::PLATFORM),
+            _ => None,
+        };
+        let install = Install::create(&self.cwd, id, Some(version));
+        // TODO: delete the install folder when download or unpack fails
+        // TODO: unpack_inno uses `expect`, a panic only shows as "task stopped", return errors instead
+        let (tx, rx) = watch::channel((InstallStage::Downloading, Progress::default()));
+        let result = Fetch::spawn_blocking("install", move || -> Result<(), Box<dyn Error>> {
+            let info = info.ok_or("version not available for this platform")?;
+            let archive = download_vs(&info, |progress| {
+                tx.send_replace((InstallStage::Downloading, progress));
+            })?;
+            unpack_vs(&archive, &install.path, |progress| {
+                tx.send_replace((InstallStage::Unpacking, progress));
+            })?;
+            Ok(())
+        });
+        self.install_task = Some(InstallTask {
+            id: install.id,
+            progress: rx,
+            result,
+        });
     }
 
     fn launch(&self, id: &str) {
@@ -201,17 +334,4 @@ impl AppState {
             .as_ref()
             .and_then(|id| self.installs.get(id))
     }
-}
-
-fn load_news() -> NewsFeed {
-    let (tx, rx) = channel();
-    tokio::spawn(async move {
-        let result = load_news_feed().await.map_err(|e| {
-            log::error!("failed to load news feed: {e}");
-            e.to_string()
-        });
-        // receiver is gone if the feed was reloaded meanwhile
-        let _ = tx.send(result);
-    });
-    NewsFeed::Loading(rx)
 }

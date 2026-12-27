@@ -1,11 +1,14 @@
 use crate::core::install::{Install, State};
-use eframe::egui::{Button, Color32, Response, RichText, Ui, Visuals};
+use eframe::egui::{AsIdSalt, Button, Color32, Response, RichText, Ui, Visuals};
 use egui_phosphor::regular as icon;
 use std::path::Path;
+use std::time::Duration;
 
 const PLAY_FILL: Color32 = Color32::from_rgb(160, 0, 143);
 const PLAY_TEXT: Color32 = Color32::WHITE;
 const DELETE_TEXT: Color32 = Color32::WHITE;
+/// time to click delete a second time
+const DELETE_CONFIRM_SECS: f64 = 3.0;
 
 pub fn icon_text(icon: &str, text: &str) -> String {
     format!("{icon} {text}")
@@ -55,10 +58,41 @@ pub fn path_link(ui: &mut Ui, path: &Path) -> Response {
     response
 }
 
-/// Icon button for destructive actions, filled with the error color.
-pub fn delete_button(ui: &mut Ui) -> Response {
-    let text = RichText::new(icon::TRASH).color(DELETE_TEXT);
-    ui.add(Button::new(text).fill(ui.visuals().error_fg_color))
+/// Red delete button that asks for a second click within [`DELETE_CONFIRM_SECS`].
+/// `id_salt` identifies what is deleted, returns true on the confirming click.
+pub fn delete_button(ui: &mut Ui, id_salt: impl AsIdSalt, what: &str) -> bool {
+    let id = ui.make_persistent_id(id_salt);
+    let now = ui.input(|input| input.time);
+    // time of the first click, kept in egui memory
+    let remaining = ui
+        .data(|data| data.get_temp::<f64>(id))
+        .map(|armed_at| DELETE_CONFIRM_SECS - (now - armed_at))
+        .filter(|remaining| *remaining > 0.0);
+    if let Some(remaining) = remaining {
+        // revert the button when the time is up
+        ui.ctx()
+            .request_repaint_after(Duration::from_secs_f64(remaining));
+    }
+    let (label, hover) = match remaining {
+        Some(_) => ("Confirm delete", format!("click again to {what}")),
+        None => ("Delete", what.to_string()),
+    };
+    let text = RichText::new(icon_text(icon::TRASH, label)).color(DELETE_TEXT);
+    let clicked = ui
+        .add(Button::new(text).fill(ui.visuals().error_fg_color))
+        .on_hover_text(hover)
+        .clicked();
+    match (clicked, remaining) {
+        (true, Some(_)) => {
+            ui.data_mut(|data| data.remove::<f64>(id));
+            true
+        }
+        (true, None) => {
+            ui.data_mut(|data| data.insert_temp(id, now));
+            false
+        }
+        (false, _) => false,
+    }
 }
 
 pub fn game_version(install: &Install) -> Option<&str> {
