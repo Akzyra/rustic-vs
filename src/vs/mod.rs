@@ -286,3 +286,82 @@ where
     }
     Ok(format!("{:x}", context.finalize()))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flate2::Compression;
+    use flate2::write::GzEncoder;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    /// game archive as the Linux downloads have it, all files in one top folder
+    fn write_tar_gz(path: &Path, files: &[(&str, &[u8])]) -> io::Result<()> {
+        let mut tar = ::tar::Builder::new(GzEncoder::new(File::create(path)?, Compression::fast()));
+        files.iter().try_for_each(|(name, data)| {
+            let mut header = ::tar::Header::new_gnu();
+            header.set_size(data.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            tar.append_data(&mut header, format!("vintagestory/{name}"), *data)
+        })?;
+        tar.into_inner()?.finish()?;
+        Ok(())
+    }
+
+    #[test]
+    fn tar_unpacks_without_top_folder() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let archive = dir.path().join("vs_client.tar.gz");
+        write_tar_gz(
+            &archive,
+            &[("Vintagestory", b"bin"), ("assets/version-1.0.0.txt", b"")],
+        )?;
+        let out = dir.path().join("out");
+        let mut last = Progress::default();
+        unpack_vs(&archive, &out, &AtomicBool::new(false), |progress| {
+            last = progress
+        })?;
+        assert_eq!(fs::read(out.join("Vintagestory"))?, b"bin");
+        assert!(out.join("assets").join("version-1.0.0.txt").is_file());
+        assert_eq!((last.files_written, last.files_total), (2, 2));
+        Ok(())
+    }
+
+    #[test]
+    fn cancelled_unpack_stops() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let archive = dir.path().join("vs_client.tar.gz");
+        write_tar_gz(&archive, &[("Vintagestory", b"bin")])?;
+        let result = unpack_vs(
+            &archive,
+            &dir.path().join("out"),
+            &AtomicBool::new(true),
+            |_| {},
+        );
+        assert!(matches!(result, Err(UnpackError::Cancelled)));
+        Ok(())
+    }
+
+    #[test]
+    fn unknown_archive_is_unsupported() {
+        let result = unpack_vs(
+            Path::new("vs.zip"),
+            Path::new("out"),
+            &AtomicBool::new(false),
+            |_| {},
+        );
+        assert!(matches!(result, Err(UnpackError::UnsupportedFile(_))));
+    }
+
+    #[test]
+    fn hash_matches_md5sum() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("archive");
+        // larger than one buffer, hashed in several chunks
+        fs::write(&path, vec![b'a'; BUFFER_SIZE + 1])?;
+        let expected = format!("{:x}", md5::compute(vec![b'a'; BUFFER_SIZE + 1]));
+        assert_eq!(hash_file(&path, &AtomicBool::new(false), |_| {})?, expected);
+        Ok(())
+    }
+}

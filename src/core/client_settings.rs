@@ -423,25 +423,47 @@ fn is_stale(path: &str, instance_mods: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::instance::DIR_NAME as INSTANCES_DIR;
+    use serde_json::json;
+    use std::path::PathBuf;
+
+    type TestResult = Result<(), ClientSettingsError>;
 
     const SAMPLE: &str = "{\r\n  \"keyMapping\": {},\r\n  \"intSettings\": {\r\n    \"screenWidth\": 2000,\r\n    \"screenHeight\": 850\r\n  },\r\n  \"boolSettings\": {\r\n    \"multipleInstances\": false\r\n  },\r\n  \"floatSettings\": {\r\n    \"guiScale\": 1.5,\r\n    \"fontSize\": 1.0,\r\n    \"lodBias\": 0.33,\r\n    \"gameTickFrameRate\": -1.0\r\n  },\r\n  \"stringSettings\": {\r\n    \"language\": \"\u{e4}\u{f6}\",\r\n    \"quote\": \"a\\\"b\\nc\"\r\n  },\r\n  \"stringListSettings\": {\r\n    \"modPaths\": [\r\n      \"Mods\"\r\n    ],\r\n    \"disabledMods\": []\r\n  }\r\n}";
 
+    fn with_mod_paths(paths: &[&str]) -> Result<ClientSettings, ClientSettingsError> {
+        let root = json!({ STRING_LIST_SETTINGS: { MOD_PATHS: paths } });
+        ClientSettings::parse(&serde_json::to_string_pretty(&root)?)
+    }
+
+    /// data folder with the instances `a` and `b`, returns the Mods folder of `a`
+    fn instances_layout(data_dir: &Path) -> io::Result<PathBuf> {
+        let mods = |id: &str| data_dir.join(INSTANCES_DIR).join(id).join(GAME_MODS_PATH);
+        fs::create_dir_all(mods("b"))?;
+        fs::create_dir_all(mods("a"))?;
+        Ok(mods("a"))
+    }
+
     #[test]
-    fn toggle_mod_keeps_other_entries() {
-        let Ok(mut settings) = ClientSettings::parse(SAMPLE) else {
-            panic!("sample does not parse");
-        };
-        let toggle = |settings: &mut ClientSettings, id, enabled| {
-            assert!(settings.set_mod_enabled(id, "1.0.0", enabled).is_ok());
-        };
-        toggle(&mut settings, "a", false);
-        toggle(&mut settings, "b", false);
+    fn toggle_mod_keeps_other_entries() -> TestResult {
+        let mut settings = ClientSettings::parse(SAMPLE)?;
+        settings.set_mod_enabled("a", "1.0.0", false)?;
+        settings.set_mod_enabled("b", "1.0.0", false)?;
         assert_eq!(settings.disabled_mods(), ["a@1.0.0", "b@1.0.0"]);
-        toggle(&mut settings, "a", true);
+        settings.set_mod_enabled("a", "1.0.0", true)?;
         assert_eq!(settings.disabled_mods(), ["b@1.0.0"]);
-        // repeated disabling does not duplicate
-        toggle(&mut settings, "b", false);
+        settings.set_mod_enabled("b", "1.0.0", false)?;
         assert_eq!(settings.disabled_mods(), ["b@1.0.0"]);
+        Ok(())
+    }
+
+    #[test]
+    fn enabling_removes_entry_without_version() -> TestResult {
+        let root = json!({ STRING_LIST_SETTINGS: { DISABLED_MODS: ["a", "a@0.9.0", "b"] } });
+        let mut settings = ClientSettings::parse(&serde_json::to_string(&root)?)?;
+        settings.set_mod_enabled("a", "0.9.0", true)?;
+        assert_eq!(settings.disabled_mods(), ["b"]);
+        Ok(())
     }
 
     #[test]
@@ -454,131 +476,131 @@ mod tests {
     }
 
     #[test]
-    fn unchanged_file_writes_identical() {
-        let settings = ClientSettings::parse(SAMPLE).ok();
-        let text = settings.and_then(|settings| settings.to_text().ok());
-        assert_eq!(text.as_deref(), Some(SAMPLE));
+    fn unchanged_file_writes_identical() -> TestResult {
+        assert_eq!(ClientSettings::parse(SAMPLE)?.to_text()?, SAMPLE);
+        Ok(())
     }
 
     #[test]
-    fn bom_and_trailing_newline_kept() {
+    fn bom_and_trailing_newline_kept() -> TestResult {
         let input = format!("{BOM}{}\n", SAMPLE.replace("\r\n", "\n"));
-        let text = ClientSettings::parse(&input)
-            .ok()
-            .and_then(|settings| settings.to_text().ok());
-        assert_eq!(text, Some(input));
+        assert_eq!(ClientSettings::parse(&input)?.to_text()?, input);
+        Ok(())
     }
 
     #[test]
-    fn apply_changes_only_edited_values() {
-        let Ok(mut settings) = ClientSettings::parse(SAMPLE) else {
-            panic!("sample does not parse");
-        };
+    fn apply_changes_only_edited_values() -> TestResult {
+        let mut settings = ClientSettings::parse(SAMPLE)?;
         let values = ClientValues {
             gui_scale: 1.25,
             ..settings.values()
         };
-        assert!(settings.apply(&values).is_ok());
+        settings.apply(&values)?;
         let expected = SAMPLE.replace("\"guiScale\": 1.5", "\"guiScale\": 1.25");
-        assert_eq!(settings.to_text().ok(), Some(expected));
+        assert_eq!(settings.to_text()?, expected);
+        Ok(())
     }
 
     #[test]
-    fn window_mode_sets_border_like_the_game() {
+    fn window_mode_sets_border_like_the_game() -> TestResult {
         let input =
             "{\n  \"intSettings\": {\n    \"gameWindowMode\": 0,\n    \"windowBorder\": 0\n  }\n}";
-        let Ok(mut settings) = ClientSettings::parse(input) else {
-            panic!("input does not parse");
-        };
-        let border = |settings: &ClientSettings| {
-            settings
-                .get(INT_SETTINGS, WINDOW_BORDER)
-                .and_then(Value::as_i64)
-        };
-        let set_mode = |settings: &mut ClientSettings, window_mode| {
+        let mut settings = ClientSettings::parse(input)?;
+        let mut set_mode = |window_mode| -> Result<Option<i64>, ClientSettingsError> {
             let values = ClientValues {
                 window_mode,
                 ..settings.values()
             };
-            assert!(settings.apply(&values).is_ok());
+            settings.apply(&values)?;
+            Ok(settings
+                .get(INT_SETTINGS, WINDOW_BORDER)
+                .and_then(Value::as_i64))
         };
-        set_mode(&mut settings, MAXIMIZED_BORDERLESS);
-        assert_eq!(border(&settings), Some(BORDER_NONE));
-        set_mode(&mut settings, FULLSCREEN_ON_TOP);
-        assert_eq!(border(&settings), Some(BORDER_NONE));
-        set_mode(&mut settings, FULLSCREEN);
-        assert_eq!(border(&settings), Some(BORDER_NORMAL));
+        assert_eq!(set_mode(MAXIMIZED_BORDERLESS)?, Some(BORDER_NONE));
+        assert_eq!(set_mode(FULLSCREEN_ON_TOP)?, Some(BORDER_NONE));
+        assert_eq!(set_mode(FULLSCREEN)?, Some(BORDER_NORMAL));
         assert_eq!(settings.values().window_mode, FULLSCREEN);
+        Ok(())
     }
 
     #[test]
-    fn missing_values_appended_only_when_changed() {
-        let Ok(mut settings) = ClientSettings::parse("{\n  \"intSettings\": {}\n}") else {
-            panic!("input does not parse");
-        };
-        assert!(settings.apply(&settings.values()).is_ok());
-        assert_eq!(
-            settings.to_text().ok().as_deref(),
-            Some("{\n  \"intSettings\": {}\n}")
-        );
+    fn missing_values_appended_only_when_changed() -> TestResult {
+        let input = "{\n  \"intSettings\": {}\n}";
+        let mut settings = ClientSettings::parse(input)?;
+        settings.apply(&settings.values())?;
+        assert_eq!(settings.to_text()?, input);
         let values = ClientValues {
             multiple_instances: true,
             ..settings.values()
         };
-        assert!(settings.apply(&values).is_ok());
+        settings.apply(&values)?;
         assert!(settings.values().multiple_instances);
+        Ok(())
     }
 
     #[test]
-    fn relative_instance_path_is_a_problem() {
-        // relative to the data folder, as the user may write it
-        let data_dir = std::env::temp_dir().join("rustic-vs-test-relative");
-        let mods = data_dir.join("instances").join("test").join("Mods");
-        let dir_created = fs::create_dir_all(&mods).is_ok();
-        let relative = Path::new("instances")
-            .join("test")
-            .join("Mods")
-            .display()
-            .to_string();
-        let input = format!(
-            "{{\n  \"stringListSettings\": {{\n    \"modPaths\": [\n      \"Mods\",\n      {}\n    ]\n  }}\n}}",
-            serde_json::to_string(&relative).unwrap_or_default()
-        );
-        let settings = ClientSettings::parse(&input);
-        let problems = settings
-            .as_ref()
-            .map(|settings| settings.mod_path_problems(&mods))
-            .unwrap_or_default();
-        let fixed = settings.ok().and_then(|mut settings| {
-            settings.fix_mod_paths(&mods).ok()?;
-            Some(settings.mod_paths())
-        });
-        if dir_created {
-            fs::remove_dir_all(&data_dir).ok();
-        }
-        assert!(dir_created);
-        // missing absolute path and the relative entry
-        assert_eq!(problems.len(), 2, "{problems:?}");
-        assert_eq!(
-            fixed,
-            Some(vec![GAME_MODS_PATH.to_string(), mods.display().to_string()])
-        );
+    fn saved_file_loads_back() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        assert_eq!(ClientFile::load(dir.path()), ClientFile::Missing);
+        fs::write(dir.path().join(FILE_NAME), "[]")?;
+        assert!(matches!(
+            ClientFile::load(dir.path()),
+            ClientFile::Unreadable(_)
+        ));
+
+        let mut settings = ClientSettings::parse(SAMPLE)?;
+        settings.set_mod_enabled("a", "1.0.0", false)?;
+        settings.save(dir.path())?;
+        assert_eq!(ClientSettings::load(dir.path())?, settings);
+        assert!(!dir.path().join(TEMP_FILE_NAME).exists());
+        Ok(())
     }
 
     #[test]
-    fn fix_mod_paths_adds_game_and_instance() {
-        let Ok(mut settings) = ClientSettings::parse(SAMPLE) else {
-            panic!("sample does not parse");
-        };
-        let mods = std::env::temp_dir()
-            .join("rustic-vs-test-mods-instance")
-            .join("Mods");
-        assert_eq!(settings.mod_path_problems(&mods).len(), 1);
-        assert!(settings.fix_mod_paths(&mods).is_ok());
-        assert!(settings.mod_path_problems(&mods).is_empty());
+    fn fix_mod_paths_replaces_other_instances_keeps_user_folders() -> TestResult {
+        let data_dir = tempfile::tempdir()?;
+        let own = instances_layout(data_dir.path())?;
+        let other = data_dir
+            .path()
+            .join(INSTANCES_DIR)
+            .join("b")
+            .join(GAME_MODS_PATH);
+        let gone = data_dir.path().join("gone");
+        let user = data_dir.path().join("my-mods");
+        fs::create_dir(&user)?;
+        let [other, gone, user] = [other, gone, user].map(|path| path.display().to_string());
+
+        let mut settings = with_mod_paths(&[&other, &gone, &user])?;
+        let problems = settings.mod_path_problems(&own);
+        // game Mods, own Mods, the other instance, the gone folder
+        assert_eq!(problems.len(), 4, "{problems:?}");
+
+        settings.fix_mod_paths(&own)?;
+        assert!(settings.mod_path_problems(&own).is_empty());
         assert_eq!(
             settings.mod_paths(),
-            [GAME_MODS_PATH.to_string(), mods.display().to_string()]
+            [GAME_MODS_PATH.to_string(), own.display().to_string(), user]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn relative_instance_path_is_a_problem() -> TestResult {
+        let data_dir = tempfile::tempdir()?;
+        let own = instances_layout(data_dir.path())?;
+        // relative to the data folder, as the user may write it
+        let relative = Path::new(INSTANCES_DIR).join("a").join(GAME_MODS_PATH);
+
+        let mut settings = with_mod_paths(&[GAME_MODS_PATH, &relative.display().to_string()])?;
+        let problems = settings.mod_path_problems(&own);
+        // own Mods missing, the relative entry
+        assert_eq!(problems.len(), 2, "{problems:?}");
+
+        settings.fix_mod_paths(&own)?;
+        assert_eq!(
+            settings.mod_paths(),
+            [GAME_MODS_PATH.to_string(), own.display().to_string()]
+        );
+        Ok(())
     }
 }

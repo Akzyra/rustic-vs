@@ -1992,9 +1992,74 @@ fn settings(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::client_settings::FILE_NAME;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
 
     #[test]
     fn app_icon_decodes() {
         assert!(eframe::icon_data::from_png_bytes(APP_ICON_PNG).is_ok());
+    }
+
+    /// fraction of a split of Instances and Installs side by side, `width` wide
+    fn clamped_fraction(fraction: f32, width: f32) -> Option<f32> {
+        let mut tree = Tree::new(vec![Tab::Instances]);
+        tree.split_right(NodeIndex::root(), fraction, vec![Tab::Installs]);
+        let size = egui::vec2(width, INSTANCES_MIN_SIZE.y);
+        tree[NodeIndex::root()].set_rect(egui::Rect::from_min_size(egui::Pos2::ZERO, size));
+        clamp_splits(&mut tree);
+        match &tree[NodeIndex::root()] {
+            Node::Horizontal(split) => Some(split.fraction),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn splits_keep_tab_min_sizes() {
+        let width = 1000.0;
+        let max_fraction = 1.0 - INSTALLS_MIN_SIZE.x / width;
+        assert_eq!(clamped_fraction(0.95, width), Some(max_fraction));
+        assert_eq!(clamped_fraction(0.7, width), Some(0.7));
+        // too small for both, shared by their minimum sizes
+        let shared = INSTANCES_MIN_SIZE.x / (INSTANCES_MIN_SIZE.x + INSTALLS_MIN_SIZE.x);
+        assert_eq!(clamped_fraction(0.5, 100.0), Some(shared));
+        // before the first frame the rect is empty
+        assert_eq!(clamped_fraction(0.95, 0.0), Some(0.95));
+    }
+
+    #[test]
+    fn client_draft_follows_file_until_edited() -> TestResult {
+        let cwd = tempfile::tempdir()?;
+        let mut instance = Instance::create(cwd.path(), "a".to_string(), None);
+        std::fs::create_dir_all(&instance.path)?;
+        let mut write_width = |width: i64| -> std::io::Result<Instance> {
+            let json = format!(r#"{{ "intSettings": {{ "screenWidth": {width} }} }}"#);
+            std::fs::write(instance.path.join(FILE_NAME), json)?;
+            instance.client = ClientFile::load(&instance.path);
+            Ok(instance.clone())
+        };
+        let width = |values: Option<ClientValues>| values.map(|values| values.screen_width);
+        let mut draft = ClientDraft::default();
+
+        sync_client_draft(&mut draft, &write_width(1000)?);
+        assert_eq!(width(draft.edit), Some(1000));
+
+        // an edit survives changes of the file
+        draft.edit = draft.edit.map(|values| ClientValues {
+            screen_width: 1500,
+            ..values
+        });
+        sync_client_draft(&mut draft, &write_width(1200)?);
+        assert_eq!(
+            (width(draft.base), width(draft.edit)),
+            (Some(1000), Some(1500))
+        );
+
+        // saved, the draft is untouched again and follows the file
+        sync_client_draft(&mut draft, &write_width(1500)?);
+        assert_eq!(width(draft.base), Some(1500));
+        sync_client_draft(&mut draft, &write_width(800)?);
+        assert_eq!(width(draft.edit), Some(800));
+        Ok(())
     }
 }

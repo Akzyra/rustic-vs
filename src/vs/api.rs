@@ -167,3 +167,58 @@ pub async fn load_news_feed() -> Result<Vec<FeedEntry>, Box<dyn Error>> {
         .flat_map(FeedEntry::from_rss)
         .collect())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    type Versions = IndexMap<String, HashMap<DownloadPlatform, DownloadInfo>>;
+
+    fn versions(entries: &[(&str, &str, i32)]) -> Result<Versions, json5::Error> {
+        let json: Vec<String> = entries
+            .iter()
+            .map(|(version, platform, latest)| {
+                format!(
+                    r#""{version}": {{ "{platform}": {{ filename: "{version}", filesize: "1",
+                        md5: "x", urls: {{ cdn: "c", local: "l" }}, latest: {latest} }} }}"#
+                )
+            })
+            .collect();
+        from_str(&format!("{{ {} }}", json.join(",")))
+    }
+
+    fn latest(stable: Versions) -> Option<String> {
+        let downloads = Downloads {
+            stable,
+            ..Default::default()
+        };
+        downloads
+            .get_latest_info(DownloadPlatform::Windows)
+            .map(|(version, _)| version)
+    }
+
+    #[test]
+    fn latest_is_highest_version_of_the_platform() -> Result<(), json5::Error> {
+        let stable = versions(&[
+            ("1.9.14", "windows", 1),
+            ("1.10.0", "windows", 0),
+            ("1.11.0", "linux", 0),
+        ])?;
+        assert_eq!(latest(stable).as_deref(), Some("1.10.0"));
+        Ok(())
+    }
+
+    #[test]
+    fn latest_falls_back_to_flag_without_semver() -> Result<(), json5::Error> {
+        let stable = versions(&[("a", "windows", 0), ("b", "windows", 1)])?;
+        assert_eq!(latest(stable).as_deref(), Some("b"));
+        Ok(())
+    }
+
+    #[test]
+    fn server_alias_is_linux_server() -> Result<(), json5::Error> {
+        let stable = versions(&[("1.0.0", "server", 0)])?;
+        assert!(stable["1.0.0"].contains_key(&DownloadPlatform::LinuxServer));
+        Ok(())
+    }
+}

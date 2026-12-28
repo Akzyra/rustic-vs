@@ -709,43 +709,65 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::client_settings::FILE_NAME;
     use log::LevelFilter;
 
+    type TestResult = Result<(), Box<dyn Error>>;
+
+    fn test_state(cwd: &Path) -> AppState {
+        AppState {
+            cwd: cwd.to_owned(),
+            settings: load_settings(cwd),
+            installs: Installs::new(),
+            instances: Instances::new(),
+            news: NewsFeed::Loaded(Vec::new()),
+            versions: Fetch::Loaded(Downloads::default()),
+            install_task: None,
+            errors: Vec::new(),
+            cache_size: None,
+            selected_install: None,
+            selected_instance: None,
+            running: HashSet::new(),
+            game_monitor: None,
+            last_running_scan: None,
+        }
+    }
+
     #[test]
-    fn invalid_settings_fields_fall_back_alone() {
+    fn invalid_settings_fields_fall_back_alone() -> TestResult {
         let json = r#"{
             theme: "Purple",
             active_instance: "keep-me",
             log_level: "Debug",
             ui: { layout: { surfaces: "nope" }, window_size: [900, 600], window_maximized: true },
         }"#;
-        let settings: Settings<UiSettings> = json5::from_str(json).expect("lenient parse");
+        let settings: Settings<UiSettings> = json5::from_str(json)?;
         assert_eq!(settings.theme, Theme::default());
         assert_eq!(settings.active_instance.as_deref(), Some("keep-me"));
         assert_eq!(settings.log_level, LevelFilter::Debug);
         assert_eq!(settings.ui.window_size, Some([900.0, 600.0]));
         assert!(settings.ui.window_maximized);
         assert_eq!(settings.ui.layout.iter_all_tabs().count(), TABS.len());
+        Ok(())
     }
 
     #[test]
-    fn saved_settings_load_unchanged() {
-        let mut saved: Settings<UiSettings> = json5::from_str("{}").expect("empty parse");
+    fn saved_settings_load_unchanged() -> TestResult {
+        let mut saved: Settings<UiSettings> = json5::from_str("{}")?;
         saved.theme = Theme::Dark;
         saved.active_instance = Some("a".to_string());
-        let json = json5::to_string(&saved).expect("serialize");
-        let loaded: Settings<UiSettings> = json5::from_str(&json).expect("parse");
+        let loaded: Settings<UiSettings> = json5::from_str(&json5::to_string(&saved)?)?;
         assert_eq!(loaded.theme, Theme::Dark);
         assert_eq!(loaded.active_instance.as_deref(), Some("a"));
         assert_eq!(loaded.ui.layout.iter_all_tabs().count(), TABS.len());
+        Ok(())
     }
 
     #[test]
-    fn new_tabs_added_to_saved_layout() {
-        let mut saved: Settings<UiSettings> = json5::from_str("{}").expect("empty parse");
+    fn new_tabs_added_to_saved_layout() -> TestResult {
+        let mut saved: Settings<UiSettings> = json5::from_str("{}")?;
         saved.ui.layout = DockState::new(vec![Tab::Settings, Tab::Instances]);
-        let json = json5::to_string(&saved).expect("serialize");
-        let loaded: Settings<UiSettings> = json5::from_str(&json).expect("parse");
+        let loaded: Settings<UiSettings> = json5::from_str(&json5::to_string(&saved)?)?;
         let tabs: Vec<Tab> = loaded
             .ui
             .layout
@@ -755,5 +777,74 @@ mod tests {
         assert_eq!(tabs[..2], [Tab::Settings, Tab::Instances]);
         assert!(TABS.iter().all(|tab| tabs.contains(tab)));
         assert_eq!(tabs.len(), TABS.len());
+        Ok(())
+    }
+
+    #[test]
+    fn selection_falls_back_to_active_then_first_by_name() -> TestResult {
+        let cwd = tempfile::tempdir()?;
+        let mut state = test_state(cwd.path());
+        ["beta", "Alpha", "gamma"].into_iter().for_each(|name| {
+            let instance = Instance::create(cwd.path(), name.to_string(), None);
+            state.instances.insert(instance.id.clone(), instance);
+        });
+        let selected = |state: &AppState, hidden: &str| {
+            state
+                .selected_instance(|instance| instance.id != hidden)
+                .map(|instance| instance.id.clone())
+        };
+        assert_eq!(selected(&state, "").as_deref(), Some("Alpha"));
+        state.apply(Action::SetActiveInstance("gamma".to_string()));
+        assert_eq!(selected(&state, "").as_deref(), Some("gamma"));
+        assert_eq!(selected(&state, "gamma").as_deref(), Some("Alpha"));
+        // a hidden selection shows nothing instead of another instance
+        state.apply(Action::SelectInstance("beta".to_string()));
+        assert_eq!(selected(&state, "beta"), None);
+        Ok(())
+    }
+
+    #[test]
+    fn create_instance_never_takes_over_a_folder() -> TestResult {
+        let cwd = tempfile::tempdir()?;
+        let mut state = test_state(cwd.path());
+        let id = state.create_instance("World".to_string(), None);
+        let instance = id.as_ref().and_then(|id| state.instances.get(id));
+        assert!(instance.is_some_and(|instance| instance.mods_path().is_dir()));
+        assert!(state.errors.is_empty());
+
+        assert_eq!(state.create_instance("World".to_string(), None), None);
+        assert_eq!(state.instances.len(), 1);
+        assert_eq!(state.errors.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn running_instance_is_not_changed() -> TestResult {
+        let cwd = tempfile::tempdir()?;
+        let mut state = test_state(cwd.path());
+        let id = state
+            .create_instance("World".to_string(), None)
+            .ok_or("instance not created")?;
+        let client_path = state.instances[&id].path.join(FILE_NAME);
+        std::fs::write(&client_path, "{}")?;
+        state.running.insert(id.clone());
+
+        state.apply(Action::SetModEnabled {
+            id: id.clone(),
+            mod_id: "a".to_string(),
+            version: "1.0.0".to_string(),
+            enabled: false,
+        });
+        state.apply(Action::DeleteInstance(id.clone()));
+        assert_eq!(std::fs::read_to_string(&client_path)?, "{}");
+        assert_eq!(state.errors.len(), 2);
+
+        state.running.clear();
+        state.apply(Action::SetActiveInstance(id.clone()));
+        state.apply(Action::DeleteInstance(id));
+        assert!(!client_path.exists());
+        // a new instance with the same name must not become active
+        assert_eq!(state.settings.active_instance, None);
+        Ok(())
     }
 }

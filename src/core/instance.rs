@@ -193,3 +193,41 @@ pub fn load_instances(cwd: &Path) -> Instances {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn saved_instance_loads_back() -> TestResult {
+        let cwd = tempfile::tempdir()?;
+        let instance = Instance::create(cwd.path(), "My: World".to_string(), Some("1.21".into()));
+        instance.save()?;
+        let loaded = Instance::load_from_dir(cwd.path(), OsStr::new(&instance.id))?;
+        assert_eq!(loaded.name, "My: World");
+        assert_eq!(loaded.install_id.as_deref(), Some("1.21"));
+        assert_eq!(loaded.path, instance.path);
+        assert!(!loaded.has_broken_config);
+        Ok(())
+    }
+
+    #[test]
+    fn broken_config_kept_and_name_from_id() -> TestResult {
+        let cwd = tempfile::tempdir()?;
+        let path = cwd.path().join(DIR_NAME).join("world");
+        fs::create_dir_all(&path)?;
+        fs::write(path.join(CONFIG_NAME), "{ name: ")?;
+        let loaded = Instance::load_from_dir(cwd.path(), OsStr::new("world"))?;
+        assert_eq!(loaded.name, "world");
+        assert!(loaded.has_broken_config);
+        assert!(!path.join(CONFIG_NAME).exists());
+        assert_eq!(
+            fs::read_to_string(path.join(BROKEN_CONFIG_NAME))?,
+            "{ name: "
+        );
+        Ok(())
+    }
+}

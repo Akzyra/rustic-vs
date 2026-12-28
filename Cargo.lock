@@ -4101,6 +4101,7 @@ dependencies = [
  "serde_json",
  "sysinfo",
  "tar",
+ "tempfile",
  "thiserror 2.0.24",
  "tokio",
  "winresource",

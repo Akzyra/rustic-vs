@@ -225,54 +225,66 @@ pub fn load_installs(cwd: &Path) -> Installs {
 mod tests {
     use super::*;
     use std::fs;
+    use std::io;
 
-    /// empty install folder in the temp dir, unique per test
-    fn test_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("rustic-vs-test-{name}"));
-        // leftovers of an earlier run
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).map(|()| dir).unwrap_or_default()
+    fn program_and_args(command: &Command) -> (&OsStr, Vec<&OsStr>) {
+        (command.get_program(), command.get_args().collect())
     }
 
     #[test]
-    fn launcher_preferred_over_dll() {
-        let dir = test_dir("launcher");
-        fs::write(dir.join(GAME_LAUNCHER), b"").ok();
-        fs::write(dir.join(GAME_DLL), b"").ok();
-        let program = game_command(&dir).map(|command| command.get_program().to_owned());
-        assert_eq!(program, Some(dir.join(GAME_LAUNCHER).into_os_string()));
-        fs::remove_dir_all(&dir).ok();
+    fn launcher_preferred_over_dll() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        fs::write(dir.path().join(GAME_LAUNCHER), b"")?;
+        fs::write(dir.path().join(GAME_DLL), b"")?;
+        let command = game_command(dir.path()).ok_or(io::ErrorKind::NotFound)?;
+        let launcher = dir.path().join(GAME_LAUNCHER);
+        assert_eq!(program_and_args(&command), (launcher.as_os_str(), vec![]));
+        Ok(())
     }
 
     #[test]
-    fn dll_runs_on_dotnet() {
-        let dir = test_dir("dll");
-        fs::write(dir.join(GAME_DLL), b"").ok();
-        let command = game_command(&dir);
-        let program = command.as_ref().map(Command::get_program);
-        let args: Vec<_> = command.iter().flat_map(Command::get_args).collect();
-        assert_eq!(program, Some(OsStr::new(DOTNET)));
-        assert_eq!(args, [dir.join(GAME_DLL).as_os_str()]);
-        fs::remove_dir_all(&dir).ok();
+    fn dll_runs_on_dotnet() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let dll = dir.path().join(GAME_DLL);
+        fs::write(&dll, b"")?;
+        let command = game_command(dir.path()).ok_or(io::ErrorKind::NotFound)?;
+        assert_eq!(
+            program_and_args(&command),
+            (OsStr::new(DOTNET), vec![dll.as_os_str()])
+        );
+        Ok(())
     }
 
     #[cfg(not(windows))]
     #[test]
-    fn mono_exe_runs_on_mono() {
-        let dir = test_dir("mono");
-        fs::write(dir.join(GAME_PE_EXE), b"").ok();
-        let command = game_command(&dir);
-        let program = command.as_ref().map(Command::get_program);
-        let args: Vec<_> = command.iter().flat_map(Command::get_args).collect();
-        assert_eq!(program, Some(OsStr::new(MONO)));
-        assert_eq!(args, [dir.join(GAME_PE_EXE).as_os_str()]);
-        fs::remove_dir_all(&dir).ok();
+    fn mono_exe_runs_on_mono() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let exe = dir.path().join(GAME_PE_EXE);
+        fs::write(&exe, b"")?;
+        let command = game_command(dir.path()).ok_or(io::ErrorKind::NotFound)?;
+        assert_eq!(
+            program_and_args(&command),
+            (OsStr::new(MONO), vec![exe.as_os_str()])
+        );
+        Ok(())
     }
 
     #[test]
-    fn empty_folder_is_not_launchable() {
-        let dir = test_dir("empty");
-        assert!(game_command(&dir).is_none());
-        fs::remove_dir_all(&dir).ok();
+    fn load_reads_state_from_disk() -> Result<(), Box<dyn std::error::Error>> {
+        let cwd = tempfile::tempdir()?;
+        let path = cwd.path().join(DIR_NAME).join("game");
+        fs::create_dir_all(path.join(ASSETS))?;
+        let load = || Install::load_from_dir(cwd.path(), OsStr::new("game"));
+        assert_eq!(load()?.state, State::MissingExecutable);
+        assert!(!load()?.can_launch());
+
+        // not a PE file, the version is unknown without the assets file
+        fs::write(path.join(GAME_DLL), b"")?;
+        assert_eq!(load()?.state, State::UnknownVersion);
+
+        fs::write(path.join(ASSETS).join("version-1.21.5.txt"), b"")?;
+        let game_version = "1.21.5".to_string();
+        assert_eq!(load()?.state, State::Valid { game_version });
+        Ok(())
     }
 }

@@ -133,3 +133,21 @@ pub fn load_settings<U: DeserializeOwned + Default>(cwd: &Path) -> Settings<U> {
         cwd: cwd.to_owned(),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn broken_settings_kept_and_defaults_used() -> io::Result<()> {
+        let cwd = tempfile::tempdir()?;
+        std::fs::write(cwd.path().join(CONFIG_NAME), "{ theme: ")?;
+        let settings: Settings = load_settings(cwd.path());
+        assert_eq!(settings.theme, Theme::default());
+        assert_eq!(settings.cwd, cwd.path());
+        assert!(!cwd.path().join(CONFIG_NAME).exists());
+        let broken = std::fs::read_to_string(cwd.path().join(BROKEN_CONFIG_NAME))?;
+        assert_eq!(broken, "{ theme: ");
+        Ok(())
+    }
+}
