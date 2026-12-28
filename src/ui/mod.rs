@@ -4,10 +4,11 @@ mod theme;
 
 use crate::core::client_settings::{
     self, ClientFile, ClientSettings, ClientValues, GAME_GUI_SCALE_OFFSCREEN, GAME_GUI_SCALE_RANGE,
-    GUI_SCALE_GAME_FACTOR, SCREEN_SIZE_RANGE, WINDOW_MODES,
+    GUI_SCALE_GAME_FACTOR, SCREEN_SIZE_RANGE, WINDOW_MODES, is_mod_disabled,
 };
 use crate::core::install::Install;
 use crate::core::instance::{BROKEN_CONFIG_NAME, Instance};
+use crate::core::mods::Mod;
 use crate::core::settings::THEMES;
 use crate::core::utils::{ensure_data_dirs, format_size};
 use components::{
@@ -36,6 +37,9 @@ const WINDOW_MIN_SIZE: [f32; 2] = [750.0, 500.0];
 /// smallest tab sizes, smaller tables and cards get clipped
 const INSTALLS_MIN_SIZE: egui::Vec2 = egui::vec2(250.0, 400.0);
 const INSTANCES_MIN_SIZE: egui::Vec2 = egui::vec2(450.0, 500.0);
+const MODS_MIN_SIZE: egui::Vec2 = egui::vec2(450.0, 300.0);
+/// longer author lists are cut, all are shown on hover
+const AUTHORS_COLUMN_WIDTH: f32 = 150.0;
 /// tables shrink to the space left by the card, the default of 200 would overlap it
 const TABLE_MIN_SCROLL_HEIGHT: f32 = 0.0;
 const TOOLBAR_FONT_SCALE: f32 = 1.2;
@@ -101,6 +105,7 @@ pub fn run(cwd: &Path) -> eframe::Result {
                 instances_tab: InstancesTab::default(),
                 installs_tab: InstallsTab::default(),
                 cache_max_age_days: CACHE_DEFAULT_MAX_AGE_DAYS,
+                mods_filter: String::new(),
             }))
         }),
     )
@@ -162,6 +167,7 @@ struct RusticApp {
     installs_tab: InstallsTab,
     /// input of "delete older than" in the settings tab
     cache_max_age_days: u64,
+    mods_filter: String,
 }
 
 impl RusticApp {
@@ -254,6 +260,7 @@ impl eframe::App for RusticApp {
                             instances_tab: &mut self.instances_tab,
                             installs_tab: &mut self.installs_tab,
                             cache_max_age_days: &mut self.cache_max_age_days,
+                            mods_filter: &mut self.mods_filter,
                         },
                     );
             });
@@ -286,6 +293,7 @@ fn tab_min_size(tab: &Tab) -> egui::Vec2 {
     match tab {
         Tab::Installs => INSTALLS_MIN_SIZE,
         Tab::Instances => INSTANCES_MIN_SIZE,
+        Tab::Mods => MODS_MIN_SIZE,
         // text and forms wrap or scroll
         Tab::News | Tab::Settings => egui::Vec2::ZERO,
     }
@@ -372,6 +380,7 @@ struct Tabs<'a> {
     instances_tab: &'a mut InstancesTab,
     installs_tab: &'a mut InstallsTab,
     cache_max_age_days: &'a mut u64,
+    mods_filter: &'a mut String,
 }
 
 impl TabViewer for Tabs<'_> {
@@ -387,6 +396,13 @@ impl TabViewer for Tabs<'_> {
                 icon::STACK,
                 &format!("Instances ({})", self.state.instances.len()),
             ),
+            Tab::Mods => match self.state.active() {
+                Some(instance) => icon_text(
+                    icon::PUZZLE_PIECE,
+                    &format!("Mods ({})", instance.mods.len()),
+                ),
+                None => icon_text(icon::PUZZLE_PIECE, "Mods"),
+            },
             Tab::Installs => icon_text(
                 icon::CUBE,
                 &format!("Installs ({})", self.state.installs.len()),
@@ -400,6 +416,7 @@ impl TabViewer for Tabs<'_> {
     fn ui(&mut self, ui: &mut Ui, tab: &mut Tab) {
         match tab {
             Tab::Instances => instances(ui, self.state, self.actions, self.instances_tab),
+            Tab::Mods => mods(ui, self.state, self.actions, self.mods_filter),
             Tab::Installs => installs(ui, self.state, self.actions, self.installs_tab),
             Tab::News => news(ui, self.state, self.actions, self.markdown),
             Tab::Settings => settings(ui, self.state, self.actions, self.cache_max_age_days),
@@ -411,7 +428,7 @@ impl TabViewer for Tabs<'_> {
     fn scroll_bars(&self, tab: &Tab) -> [bool; 2] {
         match tab {
             Tab::Settings => [false, true],
-            Tab::Instances | Tab::Installs | Tab::News => [false, false],
+            Tab::Instances | Tab::Mods | Tab::Installs | Tab::News => [false, false],
         }
     }
 
@@ -608,32 +625,37 @@ fn filter_row(ui: &mut Ui, id: &str, filter: &mut String) -> egui::Response {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let add = ui.button(icon_text(icon::PLUS, "Add"));
             ui.add_space(FILTER_GAP);
-            // filter and its clear button as one group with less spacing
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = FILTER_CLEAR_SPACING;
-                let square = egui::Vec2::splat(ui.spacing().interact_size.y);
-                if ui
-                    .add_enabled(
-                        !filter.is_empty(),
-                        egui::Button::new(icon::X).min_size(square),
-                    )
-                    .on_hover_text("clear filter")
-                    .clicked()
-                {
-                    filter.clear();
-                }
-                ui.add(
-                    egui::TextEdit::singleline(filter)
-                        .id(egui::Id::unique(id))
-                        .hint_text("filter by name")
-                        .desired_width(f32::INFINITY),
-                );
-            });
+            filter_edit(ui, id, filter);
             add
         })
         .inner
     })
     .inner
+}
+
+/// Filter field with its clear button, fills the width left in a right-to-left layout.
+fn filter_edit(ui: &mut Ui, id: &str, filter: &mut String) {
+    // one group with less spacing
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = FILTER_CLEAR_SPACING;
+        let square = egui::Vec2::splat(ui.spacing().interact_size.y);
+        if ui
+            .add_enabled(
+                !filter.is_empty(),
+                egui::Button::new(icon::X).min_size(square),
+            )
+            .on_hover_text("clear filter")
+            .clicked()
+        {
+            filter.clear();
+        }
+        ui.add(
+            egui::TextEdit::singleline(filter)
+                .id(egui::Id::unique(id))
+                .hint_text("filter by name")
+                .desired_width(f32::INFINITY),
+        );
+    });
 }
 
 /// Bordered box below the tab content.
@@ -1309,6 +1331,136 @@ fn instance_table(
                 });
             });
         });
+}
+
+fn mods(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action>, filter: &mut String) {
+    let Some(instance) = state.active() else {
+        ui.weak("No active instance, set one in the Instances tab");
+        return;
+    };
+    ui.horizontal(|ui| {
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            open_button(
+                ui,
+                icon::FOLDER_OPEN,
+                Some(&instance.mods_path()),
+                IfMissing::Create,
+                actions,
+            )
+            .on_hover_text("open mods folder");
+            ui.add_space(FILTER_GAP);
+            filter_edit(ui, "mods_filter", filter);
+        });
+    });
+    // the game overwrites the file when it exits
+    let locked = match state.is_running(&instance.id) {
+        true => Some("the game is running, close it first".to_string()),
+        false => client_locked_reason(&instance.client),
+    };
+    let disabled = instance
+        .client
+        .settings()
+        .map(ClientSettings::disabled_mods)
+        .unwrap_or_default();
+    let filter = filter.to_lowercase();
+    let mut mods: Vec<&Mod> = instance
+        .mods
+        .iter()
+        .filter(|m| matches_filter(m.name(), &filter))
+        .collect();
+    mods.sort_by(|a, b| cmp_names(a.name(), b.name()));
+    let row_height = ui.spacing().interact_size.y;
+    // wide rows scroll sideways instead of overflowing the tab
+    egui::ScrollArea::horizontal().show(ui, |ui| {
+        TableBuilder::new(ui)
+            .min_scrolled_height(TABLE_MIN_SCROLL_HEIGHT)
+            .striped(true)
+            .cell_layout(Layout::left_to_right(Align::Center))
+            .column(Column::auto().resizable(false))
+            .column(Column::remainder())
+            .column(Column::auto().resizable(false))
+            .column(Column::exact(AUTHORS_COLUMN_WIDTH))
+            .header(row_height, |mut header| {
+                ["", "Mod", "Version", "Authors"]
+                    .into_iter()
+                    .for_each(|title| {
+                        header.col(|ui| {
+                            ui.strong(title);
+                        });
+                    });
+            })
+            .body(|mut body| {
+                mods.iter().for_each(|&m| {
+                    let info = m.info.as_ref().ok();
+                    // `disabledMods` needs both
+                    let toggle_key = info
+                        .and_then(|info| info.mod_id.as_deref().zip(info.version.as_deref()))
+                        .ok_or_else(|| match &m.info {
+                            Err(e) => e.to_string(),
+                            Ok(_) => "modinfo.json has no mod id or version".to_string(),
+                        });
+                    let mut enabled = toggle_key.as_ref().map_or(true, |(mod_id, version)| {
+                        !is_mod_disabled(&disabled, mod_id, version)
+                    });
+                    body.row(row_height, |mut row| {
+                        row.col(|ui| {
+                            let reason = locked.clone().or(toggle_key.clone().err());
+                            let checkbox = ui.add_enabled(
+                                reason.is_none(),
+                                egui::Checkbox::without_text(&mut enabled),
+                            );
+                            if checkbox.changed()
+                                && let Ok((mod_id, version)) = toggle_key
+                            {
+                                actions.push(Action::SetModEnabled {
+                                    id: instance.id.clone(),
+                                    mod_id: mod_id.to_string(),
+                                    version: version.to_string(),
+                                    enabled,
+                                });
+                            }
+                            hover_reason(checkbox, reason.as_deref());
+                        });
+                        row.col(|ui| {
+                            let name = match (&m.info, enabled) {
+                                (Err(_), _) => RichText::new(icon_text(icon::WARNING, m.name()))
+                                    .color(ui.visuals().warn_fg_color),
+                                (Ok(_), true) => RichText::new(m.name()),
+                                (Ok(_), false) => RichText::new(m.name()).weak(),
+                            };
+                            let hover = [
+                                info.and_then(|info| info.mod_id.as_deref()),
+                                Some(m.file_name.as_str()),
+                                info.and_then(|info| info.description.as_deref()),
+                            ]
+                            .into_iter()
+                            .flatten()
+                            .collect::<Vec<_>>()
+                            .join("\n\n");
+                            ui.label(name).on_hover_text(hover);
+                        });
+                        row.col(|ui| {
+                            ui.weak(
+                                info.and_then(|info| info.version.as_deref())
+                                    .unwrap_or(EMPTY_CELL),
+                            );
+                        });
+                        row.col(|ui| {
+                            let authors =
+                                info.map(|info| info.authors.as_slice()).unwrap_or_default();
+                            if authors.is_empty() {
+                                ui.weak(EMPTY_CELL);
+                            } else {
+                                let label = egui::Label::new(authors.join(", "))
+                                    .truncate()
+                                    .show_tooltip_when_elided(false);
+                                ui.add(label).on_hover_text(authors.join("\n"));
+                            }
+                        });
+                    });
+                });
+            });
+    });
 }
 
 fn instance_details(

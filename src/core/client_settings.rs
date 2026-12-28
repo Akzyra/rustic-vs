@@ -30,6 +30,8 @@ const GUI_SCALE: &str = "guiScale";
 const GAME_WINDOW_MODE: &str = "gameWindowMode";
 const WINDOW_BORDER: &str = "windowBorder";
 const MOD_PATHS: &str = "modPaths";
+/// entries are `modid@version`, older files may have only `modid`
+const DISABLED_MODS: &str = "disabledMods";
 
 /// relative entry of `modPaths`, the Mods folder of the install
 pub const GAME_MODS_PATH: &str = "Mods";
@@ -283,17 +285,44 @@ impl ClientSettings {
         Ok(())
     }
 
-    pub fn mod_paths(&self) -> Vec<String> {
-        self.get(STRING_LIST_SETTINGS, MOD_PATHS)
+    fn string_list(&self, key: &str) -> Vec<String> {
+        self.get(STRING_LIST_SETTINGS, key)
             .and_then(Value::as_array)
-            .map(|paths| {
-                paths
+            .map(|items| {
+                items
                     .iter()
                     .filter_map(Value::as_str)
                     .map(String::from)
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    pub fn mod_paths(&self) -> Vec<String> {
+        self.string_list(MOD_PATHS)
+    }
+
+    pub fn disabled_mods(&self) -> Vec<String> {
+        self.string_list(DISABLED_MODS)
+    }
+
+    /// Removes every entry of the mod, disabling adds it as `modid@version`.
+    pub fn set_mod_enabled(
+        &mut self,
+        mod_id: &str,
+        version: &str,
+        enabled: bool,
+    ) -> Result<(), ClientSettingsError> {
+        let entry = disabled_mod_entry(mod_id, version);
+        let mut disabled: Vec<String> = self
+            .disabled_mods()
+            .into_iter()
+            .filter(|disabled| disabled != &entry && disabled != mod_id)
+            .collect();
+        if !enabled {
+            disabled.push(entry);
+        }
+        self.set(STRING_LIST_SETTINGS, DISABLED_MODS, disabled.into())
     }
 
     /// Problems of `modPaths`, empty when it has the game and the instance Mods folder.
@@ -334,6 +363,17 @@ impl ClientSettings {
             .collect();
         self.set(STRING_LIST_SETTINGS, MOD_PATHS, paths.into())
     }
+}
+
+pub fn is_mod_disabled(disabled: &[String], mod_id: &str, version: &str) -> bool {
+    let entry = disabled_mod_entry(mod_id, version);
+    disabled
+        .iter()
+        .any(|disabled| disabled == &entry || disabled == mod_id)
+}
+
+fn disabled_mod_entry(mod_id: &str, version: &str) -> String {
+    format!("{mod_id}@{version}")
 }
 
 /// The game resolves relative entries from its install folder, only an absolute path can be
@@ -385,6 +425,33 @@ mod tests {
     use super::*;
 
     const SAMPLE: &str = "{\r\n  \"keyMapping\": {},\r\n  \"intSettings\": {\r\n    \"screenWidth\": 2000,\r\n    \"screenHeight\": 850\r\n  },\r\n  \"boolSettings\": {\r\n    \"multipleInstances\": false\r\n  },\r\n  \"floatSettings\": {\r\n    \"guiScale\": 1.5,\r\n    \"fontSize\": 1.0,\r\n    \"lodBias\": 0.33,\r\n    \"gameTickFrameRate\": -1.0\r\n  },\r\n  \"stringSettings\": {\r\n    \"language\": \"\u{e4}\u{f6}\",\r\n    \"quote\": \"a\\\"b\\nc\"\r\n  },\r\n  \"stringListSettings\": {\r\n    \"modPaths\": [\r\n      \"Mods\"\r\n    ],\r\n    \"disabledMods\": []\r\n  }\r\n}";
+
+    #[test]
+    fn toggle_mod_keeps_other_entries() {
+        let Ok(mut settings) = ClientSettings::parse(SAMPLE) else {
+            panic!("sample does not parse");
+        };
+        let toggle = |settings: &mut ClientSettings, id, enabled| {
+            assert!(settings.set_mod_enabled(id, "1.0.0", enabled).is_ok());
+        };
+        toggle(&mut settings, "a", false);
+        toggle(&mut settings, "b", false);
+        assert_eq!(settings.disabled_mods(), ["a@1.0.0", "b@1.0.0"]);
+        toggle(&mut settings, "a", true);
+        assert_eq!(settings.disabled_mods(), ["b@1.0.0"]);
+        // repeated disabling does not duplicate
+        toggle(&mut settings, "b", false);
+        assert_eq!(settings.disabled_mods(), ["b@1.0.0"]);
+    }
+
+    #[test]
+    fn disabled_mod_matches_id_with_or_without_version() {
+        let disabled = ["a@1.0.0".to_string(), "b".to_string()];
+        assert!(is_mod_disabled(&disabled, "a", "1.0.0"));
+        assert!(!is_mod_disabled(&disabled, "a", "2.0.0"));
+        assert!(is_mod_disabled(&disabled, "b", "3.0.0"));
+        assert!(!is_mod_disabled(&disabled, "c", "1.0.0"));
+    }
 
     #[test]
     fn unchanged_file_writes_identical() {

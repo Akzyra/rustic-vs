@@ -77,6 +77,14 @@ pub struct Mod {
 }
 
 impl Mod {
+    pub fn name(&self) -> &str {
+        self.info
+            .as_ref()
+            .ok()
+            .and_then(|info| info.name.as_deref())
+            .unwrap_or(&self.file_name)
+    }
+
     fn load(path: &Path) -> Option<Self> {
         let kind = ModKind::of(path)?;
         let file_name = path.file_name()?.to_string_lossy().into_owned();
@@ -103,9 +111,11 @@ impl ModInfo {
             .map(|(key, value)| (key.to_lowercase(), value))
             .collect();
         let text = |key: &str| fields.get(key).and_then(as_text);
+        let name = text("name");
         Ok(Self {
-            mod_id: text("modid"),
-            name: text("name"),
+            // the game derives a missing id from the name
+            mod_id: text("modid").or_else(|| name.as_deref().map(mod_id_from_name)),
+            name,
             version: text("version"),
             description: text("description"),
             // older mods have a single `author`
@@ -119,6 +129,14 @@ impl ModInfo {
                 .collect(),
         })
     }
+}
+
+/// Lowercase ASCII letters and digits of `name`, as the game does.
+fn mod_id_from_name(name: &str) -> String {
+    name.chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
 }
 
 fn as_text(value: &Value) -> Option<String> {
@@ -181,6 +199,12 @@ mod tests {
         assert_eq!(info.version.as_deref(), Some("1.0.0"));
         assert_eq!(info.description, None);
         assert_eq!(info.authors, ["a"]);
+    }
+
+    #[test]
+    fn missing_mod_id_from_name() {
+        let info = ModInfo::parse(b"{ name: 'High Contrast-Clay 2' }").unwrap();
+        assert_eq!(info.mod_id.as_deref(), Some("highcontrastclay2"));
     }
 
     #[test]

@@ -22,6 +22,8 @@ use tokio::sync::watch;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Tab {
     Instances,
+    /// mods of the active instance
+    Mods,
     Installs,
     News,
     Settings,
@@ -46,7 +48,13 @@ pub fn cmp_names(a: &str, b: &str) -> std::cmp::Ordering {
         .then_with(|| a.cmp(b))
 }
 
-pub const TABS: &[Tab] = &[Tab::Instances, Tab::Installs, Tab::News, Tab::Settings];
+pub const TABS: &[Tab] = &[
+    Tab::Instances,
+    Tab::Mods,
+    Tab::Installs,
+    Tab::News,
+    Tab::Settings,
+];
 
 /// Missing or invalid fields use their defaults, see [`lenient`].
 #[derive(Clone, Serialize, Deserialize)]
@@ -61,8 +69,18 @@ pub struct UiSettings {
     pub window_maximized: bool,
 }
 
+/// Tabs added after the layout was saved are appended to its first area.
 fn layout_or_default<'de, D: Deserializer<'de>>(d: D) -> Result<DockState<Tab>, D::Error> {
-    Ok(lenient(d)?.unwrap_or_else(default_layout))
+    let mut layout: DockState<Tab> = lenient(d)?.unwrap_or_else(default_layout);
+    let missing: Vec<Tab> = TABS
+        .iter()
+        .filter(|tab| layout.find_tab(tab).is_none())
+        .copied()
+        .collect();
+    missing
+        .into_iter()
+        .for_each(|tab| layout.push_to_first_leaf(tab));
+    Ok(layout)
 }
 
 impl Default for UiSettings {
@@ -222,6 +240,13 @@ pub enum Action {
     },
     /// set `modPaths` to the game and the instance Mods folder
     FixModPaths(String),
+    /// edit `disabledMods` of the instance, refused while it runs
+    SetModEnabled {
+        id: String,
+        mod_id: String,
+        version: String,
+        enabled: bool,
+    },
     /// delete the kept unreadable config of an instance
     DeleteBrokenConfig(String),
     ResetLayout,
@@ -370,6 +395,14 @@ impl AppState {
             Action::FixModPaths(id) => {
                 self.edit_client_settings(&id, |settings, mods| settings.fix_mod_paths(mods));
             }
+            Action::SetModEnabled {
+                id,
+                mod_id,
+                version,
+                enabled,
+            } => self.edit_client_settings(&id, |settings, _| {
+                settings.set_mod_enabled(&mod_id, &version, enabled)
+            }),
             Action::DeleteInstall(id) => {
                 if let Some(install) = self.installs.get(&id) {
                     match std::fs::remove_dir_all(&install.path) {
@@ -705,5 +738,22 @@ mod tests {
         assert_eq!(loaded.theme, Theme::Dark);
         assert_eq!(loaded.active_instance.as_deref(), Some("a"));
         assert_eq!(loaded.ui.layout.iter_all_tabs().count(), TABS.len());
+    }
+
+    #[test]
+    fn new_tabs_added_to_saved_layout() {
+        let mut saved: Settings<UiSettings> = json5::from_str("{}").expect("empty parse");
+        saved.ui.layout = DockState::new(vec![Tab::Settings, Tab::Instances]);
+        let json = json5::to_string(&saved).expect("serialize");
+        let loaded: Settings<UiSettings> = json5::from_str(&json).expect("parse");
+        let tabs: Vec<Tab> = loaded
+            .ui
+            .layout
+            .iter_all_tabs()
+            .map(|(_, tab)| *tab)
+            .collect();
+        assert_eq!(tabs[..2], [Tab::Settings, Tab::Instances]);
+        assert!(TABS.iter().all(|tab| tabs.contains(tab)));
+        assert_eq!(tabs.len(), TABS.len());
     }
 }
