@@ -11,7 +11,7 @@ const RSS_URL: &str = "https://www.vintagestory.at/blog.html/?rss=1";
 const STABLE_URL: &str = "https://api.vintagestory.at/stable.json";
 const UNSTABLE_URL: &str = "https://api.vintagestory.at/stable-unstable.json";
 
-fn client() -> reqwest::Result<reqwest::Client> {
+pub(crate) fn client() -> reqwest::Result<reqwest::Client> {
     reqwest::ClientBuilder::new()
         .user_agent(crate::USER_AGENT)
         .build()
