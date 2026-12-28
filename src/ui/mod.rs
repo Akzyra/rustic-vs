@@ -1,6 +1,10 @@
 mod components;
 mod state;
 
+use crate::core::client_settings::{
+    self, ClientFile, ClientSettings, ClientValues, GAME_GUI_SCALE_OFFSCREEN, GAME_GUI_SCALE_RANGE,
+    GUI_SCALE_GAME_FACTOR, SCREEN_SIZE_RANGE, WINDOW_MODES,
+};
 use crate::core::install::Install;
 use crate::core::instance::{BROKEN_CONFIG_NAME, Instance};
 use crate::core::settings::{THEMES, Theme};
@@ -948,11 +952,22 @@ struct InstancesTab {
     filter: String,
     /// editable copy of the selected instance
     draft: InstanceDraft,
+    client_draft: ClientDraft,
     view: InstancesView,
     /// row to scroll to on the next frame, set by [`Action::ShowInstance`]
     scroll_to: Option<String>,
     /// open delete confirmation
     delete: Option<DeleteConfirm>,
+}
+
+/// Editable copy of the game settings of the selected instance.
+#[derive(Default)]
+struct ClientDraft {
+    id: String,
+    /// file values the edit started from, an untouched draft follows file changes
+    base: Option<ClientValues>,
+    /// `None` without a readable file
+    edit: Option<ClientValues>,
 }
 
 /// Delete confirmation of an instance, the user types its name.
@@ -994,6 +1009,7 @@ fn instance_list(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action>, tab: 
                 instance,
                 actions,
                 &mut tab.draft,
+                &mut tab.client_draft,
                 &mut tab.delete,
             )
         });
@@ -1190,6 +1206,7 @@ fn instance_details(
     instance: &Instance,
     actions: &mut Vec<Action>,
     draft: &mut InstanceDraft,
+    client_draft: &mut ClientDraft,
     delete: &mut Option<DeleteConfirm>,
 ) {
     if draft.id != instance.id {
@@ -1261,6 +1278,8 @@ fn instance_details(
         });
     }
     ui.separator();
+    client_settings_section(ui, state, instance, actions, client_draft);
+    ui.separator();
     details_grid("instance_details_grid").show(ui, |ui| {
         detail_key(ui, "Path");
         path_link(ui, &instance.path, actions);
@@ -1297,6 +1316,195 @@ fn instance_details(
             });
         });
     });
+}
+
+/// Values of the game's `clientsettings.json` with warnings, applied as one write.
+/// Locked without a readable file and while the game runs, the game writes it on exit.
+fn client_settings_section(
+    ui: &mut Ui,
+    state: &AppState,
+    instance: &Instance,
+    actions: &mut Vec<Action>,
+    draft: &mut ClientDraft,
+) {
+    let settings = instance.client.settings();
+    let current = settings.map(ClientSettings::values);
+    if draft.edit == current {
+        draft.base = current;
+    }
+    if draft.id != instance.id || draft.edit == draft.base {
+        *draft = ClientDraft {
+            id: instance.id.clone(),
+            base: current,
+            edit: current,
+        };
+    }
+    let running = state.is_running(&instance.id);
+    let editable = settings.is_some() && !running;
+    let changed = draft.edit != current;
+
+    ui.horizontal(|ui| {
+        ui.strong("Game settings");
+        match &instance.client {
+            ClientFile::Missing => {
+                ui.weak(format!(
+                    "{} is created on first launch",
+                    client_settings::FILE_NAME
+                ));
+            }
+            ClientFile::Unreadable(e) => {
+                ui.colored_label(
+                    ui.visuals().error_fg_color,
+                    icon_text(
+                        icon::WARNING,
+                        &format!("{} unreadable", client_settings::FILE_NAME),
+                    ),
+                )
+                .on_hover_text(e);
+            }
+            ClientFile::Loaded(_) if running => {
+                ui.weak("locked while the game runs");
+            }
+            ClientFile::Loaded(_) => {}
+        }
+        // nothing to write or reset without a file
+        if settings.is_none() {
+            return;
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if ui
+                .add_enabled(
+                    editable && changed,
+                    egui::Button::new(icon_text(icon::FLOPPY_DISK, "Apply")),
+                )
+                .on_hover_text(format!("write to {}", client_settings::FILE_NAME))
+                .clicked()
+                && let Some(values) = draft.edit
+            {
+                actions.push(Action::SaveClientSettings {
+                    id: instance.id.clone(),
+                    values,
+                });
+            }
+            if ui
+                .add_enabled(
+                    changed,
+                    egui::Button::new(icon_text(icon::ARROW_COUNTER_CLOCKWISE, "Reset")),
+                )
+                .clicked()
+            {
+                draft.edit = current;
+            }
+        });
+    });
+
+    // disabled controls show the defaults without a file
+    let mut values = draft.edit.unwrap_or_default();
+    ui.add_enabled_ui(editable, |ui| {
+        details_grid("client_settings_grid").show(ui, |ui| {
+            detail_key(ui, "Window");
+            let mode_name = WINDOW_MODES
+                .iter()
+                .find(|(mode, _)| *mode == values.window_mode)
+                .map_or(format!("unknown ({})", values.window_mode), |(_, name)| {
+                    name.to_string()
+                });
+            egui::ComboBox::from_id_salt("client_window_mode")
+                .selected_text(mode_name)
+                .show_ui(ui, |ui| {
+                    WINDOW_MODES.iter().for_each(|(mode, name)| {
+                        ui.selectable_value(&mut values.window_mode, *mode, *name);
+                    });
+                });
+            ui.end_row();
+            detail_key(ui, "Size");
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::DragValue::new(&mut values.screen_width)
+                        .range(SCREEN_SIZE_RANGE)
+                        .clamp_existing_to_range(false),
+                );
+                ui.label("\u{d7}");
+                ui.add(
+                    egui::DragValue::new(&mut values.screen_height)
+                        .range(SCREEN_SIZE_RANGE)
+                        .clamp_existing_to_range(false),
+                );
+                ui.label("px at GUI scale");
+                // in the units of the game's options, written only when changed here
+                let mut game_scale = (values.gui_scale * GUI_SCALE_GAME_FACTOR).round() as i64;
+                if ui
+                    .add(
+                        egui::DragValue::new(&mut game_scale)
+                            .range(GAME_GUI_SCALE_RANGE)
+                            .clamp_existing_to_range(false),
+                    )
+                    .changed()
+                {
+                    values.gui_scale = game_scale as f64 / GUI_SCALE_GAME_FACTOR;
+                }
+            });
+            ui.end_row();
+            detail_key(ui, "Side by side");
+            ui.checkbox(
+                &mut values.multiple_instances,
+                "allow multiple games at once",
+            );
+            ui.end_row();
+        });
+    });
+    if draft.edit.is_some() {
+        draft.edit = Some(values);
+    }
+
+    let Some(settings) = settings else {
+        return;
+    };
+    // warnings use the saved file, not the draft
+    if !settings.values().multiple_instances {
+        let other_running = state.running.iter().any(|id| *id != instance.id);
+        let (text, color) = match other_running {
+            true => (
+                "another game is running, this one only shows \"already running\" and exits",
+                ui.visuals().error_fg_color,
+            ),
+            false => (
+                "multipleInstances is off, only one game can run at a time",
+                ui.visuals().warn_fg_color,
+            ),
+        };
+        ui.colored_label(color, icon_text(icon::WARNING, text));
+    }
+    let game_scale = (settings.values().gui_scale * GUI_SCALE_GAME_FACTOR).round() as i64;
+    if game_scale > GAME_GUI_SCALE_OFFSCREEN {
+        ui.colored_label(
+            ui.visuals().warn_fg_color,
+            icon_text(
+                icon::WARNING,
+                &format!("GUI scale {game_scale} may push the game menus off screen"),
+            ),
+        );
+    }
+    let problems = settings.mod_path_problems(&instance.mods_path());
+    if !problems.is_empty() {
+        ui.horizontal(|ui| {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                icon_text(icon::WARNING, "modPaths does not match this instance"),
+            )
+            .on_hover_text(problems.join("\n"));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui
+                    .add_enabled(!running, egui::Button::new(icon_text(icon::WRENCH, "Fix")))
+                    .on_hover_text("use the game and this instance Mods folder")
+                    .on_disabled_hover_text("close the game first")
+                    .clicked()
+                {
+                    actions.push(Action::FixModPaths(instance.id.clone()));
+                }
+            });
+        });
+    }
 }
 
 /// Confirmation window for deleting an instance, returns true to close it.

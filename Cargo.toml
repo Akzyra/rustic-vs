@@ -38,6 +38,7 @@ pulldown-cmark = { version = "0.13", default-features = false }
 memory-stats = "1.2.0"
 semver = "1.0.28"
 sysinfo = { version = "0.40.5", default-features = false, features = ["system"] }
+serde_json = { version = "1.0.157", features = ["preserve_order", "float_roundtrip"] }
 
 
 # Old VS Linux archives (built with .NET tooling, e.g. 1.19.8) have a NUL-filled size field

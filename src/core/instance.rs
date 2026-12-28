@@ -1,3 +1,4 @@
+use crate::core::client_settings::ClientFile;
 use crate::core::utils::get_folder_size;
 use filenamify::filenamify;
 use indexmap::IndexMap;
@@ -15,7 +16,7 @@ const CONFIG_NAME: &str = "instance.json5";
 pub const BROKEN_CONFIG_NAME: &str = "instance.broken.json5";
 const MODS_DIR_NAME: &str = "Mods";
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Instance {
     #[serde(skip)]
     pub id: String,
@@ -35,6 +36,9 @@ pub struct Instance {
     /// [`BROKEN_CONFIG_NAME`] exists, the config was reset
     #[serde(skip)]
     pub has_broken_config: bool,
+    /// the game's settings, reloaded when the game exits
+    #[serde(skip)]
+    pub client: ClientFile,
 }
 
 pub type Instances = IndexMap<String, Instance>;
@@ -67,6 +71,7 @@ impl Instance {
             install_id,
             size: None,
             has_broken_config: false,
+            client: ClientFile::Missing,
         }
     }
 
@@ -120,6 +125,7 @@ impl Instance {
             path: PathBuf::new(),
             size: None,
             has_broken_config: false,
+            client: ClientFile::Missing,
         });
         if instance.name.trim().is_empty() {
             instance.name.clone_from(&id);
@@ -127,6 +133,7 @@ impl Instance {
         instance.id = id;
         instance.size = get_folder_size(&dir_path);
         instance.has_broken_config = broken_path.exists();
+        instance.client = ClientFile::load(&dir_path);
         instance.path = dir_path;
         Ok(instance)
     }

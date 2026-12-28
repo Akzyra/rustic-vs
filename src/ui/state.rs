@@ -1,3 +1,4 @@
+use crate::core::client_settings::{ClientFile, ClientSettings, ClientSettingsError, ClientValues};
 use crate::core::install::{Install, Installs, load_installs};
 use crate::core::instance::{BROKEN_CONFIG_NAME, Instance, Instances, load_instances};
 use crate::core::running::GameMonitor;
@@ -214,6 +215,13 @@ pub enum Action {
     /// show an error in the status bar, it is logged too
     ReportError(String),
     ClearErrors,
+    /// write the edited values to the instance's `clientsettings.json`, refused while it runs
+    SaveClientSettings {
+        id: String,
+        values: ClientValues,
+    },
+    /// set `modPaths` to the game and the instance Mods folder
+    FixModPaths(String),
     /// delete the kept unreadable config of an instance
     DeleteBrokenConfig(String),
     ResetLayout,
@@ -291,6 +299,13 @@ impl AppState {
             .collect();
         if running != self.running {
             log::info!("running instances: {running:?}");
+            // the game writes its settings on exit
+            self.instances
+                .values_mut()
+                .filter(|instance| {
+                    self.running.contains(&instance.id) && !running.contains(&instance.id)
+                })
+                .for_each(|instance| instance.client = ClientFile::load(&instance.path));
             self.running = running;
         }
         self.last_running_scan = Some(Instant::now());
@@ -346,6 +361,12 @@ impl AppState {
                 self.cache_size = get_folder_size(&cache_dir());
             }
             Action::DeleteInstance(id) => self.delete_instance(&id),
+            Action::SaveClientSettings { id, values } => {
+                self.edit_client_settings(&id, |settings, _| settings.apply(&values));
+            }
+            Action::FixModPaths(id) => {
+                self.edit_client_settings(&id, |settings, mods| settings.fix_mod_paths(mods));
+            }
             Action::DeleteInstall(id) => {
                 if let Some(install) = self.installs.get(&id) {
                     match std::fs::remove_dir_all(&install.path) {
@@ -500,6 +521,32 @@ impl AppState {
         let id = instance.id.clone();
         self.instances.insert(id.clone(), instance);
         Some(id)
+    }
+
+    /// Edits the instance's `clientsettings.json`, read fresh so no change of the game is lost.
+    /// `edit` gets the settings and the instance Mods folder.
+    fn edit_client_settings(
+        &mut self,
+        id: &str,
+        edit: impl FnOnce(&mut ClientSettings, &Path) -> Result<(), ClientSettingsError>,
+    ) {
+        // the game overwrites the file when it exits
+        if self.is_running(id) {
+            self.report_error(format!("`{id}` is running, close the game first"));
+            return;
+        }
+        let Some(instance) = self.instances.get_mut(id) else {
+            return;
+        };
+        let saved = ClientSettings::load(&instance.path).and_then(|mut settings| {
+            edit(&mut settings, &instance.mods_path())?;
+            settings.save(&instance.path)
+        });
+        instance.client = ClientFile::load(&instance.path);
+        match saved {
+            Ok(()) => log::info!("saved game settings of `{id}`"),
+            Err(e) => self.report_error(format!("saving game settings of `{id}` failed: {e}")),
+        }
     }
 
     /// Deletes the instance folder with saves, mods and settings.
