@@ -15,10 +15,16 @@ pub fn ensure_data_dirs(cwd: &Path) -> io::Result<()> {
         .try_for_each(|dir| fs::create_dir_all(cwd.join(dir)))
 }
 
+/// only the rough size of game data matters
+const SIZE_DECIMALS: usize = 0;
+
+/// Size in binary units without decimals, like "571 MiB".
+pub fn format_size(bytes: u64) -> String {
+    humansize::format_size(bytes, humansize::BINARY.decimal_places(SIZE_DECIMALS))
+}
+
 pub fn get_folder_size(path: &Path) -> Option<String> {
-    fs_extra::dir::get_size(path)
-        .map(|size| humansize::format_size(size, humansize::BINARY))
-        .ok()
+    fs_extra::dir::get_size(path).map(format_size).ok()
 }
 
 /// Starts the game detached, it keeps running when this app exits. Returns its pid.

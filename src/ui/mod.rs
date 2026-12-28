@@ -8,16 +8,16 @@ use crate::core::client_settings::{
 use crate::core::install::Install;
 use crate::core::instance::{BROKEN_CONFIG_NAME, Instance};
 use crate::core::settings::{THEMES, Theme};
-use crate::core::utils::ensure_data_dirs;
+use crate::core::utils::{ensure_data_dirs, format_size};
 use components::{
-    IfMissing, danger_button, delete_button, game_version, icon_text, install_label,
+    IfMissing, danger_button, delete_button, elide_start, game_version, icon_text, install_label,
     install_status, instance_install_label, open_button, open_target, path_link, play_button,
     running_marker, scale_ui,
 };
 use eframe::egui::collapsing_header::CollapsingState;
 use eframe::egui::{self, Align, Layout, RichText, Ui, WidgetText};
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
-use egui_dock::{DockArea, DockState, TabViewer};
+use egui_dock::{DockArea, DockState, Node, NodeIndex, TabViewer, Tree};
 use egui_extras::{Column, TableBuilder};
 use egui_phosphor::regular as icon;
 use state::{
@@ -28,8 +28,13 @@ use std::path::Path;
 use std::time::Duration;
 
 const WINDOW_TITLE: &str = "Rustic VS";
+/// window and taskbar icon, compiled into the binary
+const APP_ICON_PNG: &[u8] = include_bytes!("../../assets/temp.png");
 const WINDOW_SIZE: [f32; 2] = [750.0, 500.0];
 const WINDOW_MIN_SIZE: [f32; 2] = [750.0, 500.0];
+/// smallest tab sizes, smaller tables and cards get clipped
+const INSTALLS_MIN_SIZE: egui::Vec2 = egui::vec2(250.0, 400.0);
+const INSTANCES_MIN_SIZE: egui::Vec2 = egui::vec2(450.0, 500.0);
 const TOOLBAR_FONT_SCALE: f32 = 1.2;
 const TOOLBAR_SPACING_SCALE: f32 = 1.3;
 const TOOLBAR_MARGIN: egui::Margin = egui::Margin::symmetric(8, 6);
@@ -65,11 +70,10 @@ pub fn run(cwd: &Path) -> eframe::Result {
         return run_startup_error(format!("Cannot write to {}\n\n{e}", cwd.display()));
     }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
+        viewport: base_viewport()
             .with_inner_size(state.settings.ui.window_size.unwrap_or(WINDOW_SIZE))
             .with_min_inner_size(WINDOW_MIN_SIZE)
-            .with_maximized(state.settings.ui.window_maximized)
-            .with_title(WINDOW_TITLE),
+            .with_maximized(state.settings.ui.window_maximized),
         ..Default::default()
     };
     eframe::run_native(
@@ -99,13 +103,24 @@ pub fn run(cwd: &Path) -> eframe::Result {
     )
 }
 
+/// Title and icon shared by all windows, a broken icon only logs a warning.
+fn base_viewport() -> egui::ViewportBuilder {
+    let viewport = egui::ViewportBuilder::default().with_title(WINDOW_TITLE);
+    match eframe::icon_data::from_png_bytes(APP_ICON_PNG) {
+        Ok(icon) => viewport.with_icon(icon),
+        Err(e) => {
+            log::warn!("loading the app icon failed: {e}");
+            viewport
+        }
+    }
+}
+
 /// Shows only an error message, instead of the app.
 fn run_startup_error(message: String) -> eframe::Result {
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
+        viewport: base_viewport()
             .with_inner_size(ERROR_WINDOW_SIZE)
-            .with_resizable(false)
-            .with_title(WINDOW_TITLE),
+            .with_resizable(false),
         ..Default::default()
     };
     eframe::run_native(
@@ -227,6 +242,7 @@ impl eframe::App for RusticApp {
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(ui.visuals().panel_fill))
             .show(ui, |ui| {
+                clamp_splits(self.layout.main_surface_mut());
                 DockArea::new(&mut self.layout)
                     .style(dock_style(ui.style()))
                     .show_close_buttons(false)
@@ -265,6 +281,79 @@ impl eframe::App for RusticApp {
         // the runtime waits for the task on drop, cancel it so exit does not hang
         self.state.cancel_install();
         self.save();
+    }
+}
+
+/// Smallest size of a tab before its content gets clipped.
+fn tab_min_size(tab: &Tab) -> egui::Vec2 {
+    match tab {
+        Tab::Installs => INSTALLS_MIN_SIZE,
+        Tab::Instances => INSTANCES_MIN_SIZE,
+        // text and forms wrap or scroll
+        Tab::News | Tab::Settings => egui::Vec2::ZERO,
+    }
+}
+
+/// Keeps every tab area at its [`tab_min_size`], after dragging a separator and when the
+/// window shrinks. Without enough room the space is shared by the minimum sizes.
+fn clamp_splits(tree: &mut Tree<Tab>) {
+    (0..tree.len()).map(NodeIndex).for_each(|index| {
+        let left = min_node_size(tree, index.left());
+        let right = min_node_size(tree, index.right());
+        let (split, left_min, right_min, range) = match &mut tree[index] {
+            Node::Horizontal(split) => {
+                let range = split.rect.width();
+                (split, left.x, right.x, range)
+            }
+            Node::Vertical(split) => {
+                let range = split.rect.height();
+                (split, left.y, right.y, range)
+            }
+            Node::Empty | Node::Leaf(_) => return,
+        };
+        let total = left_min + right_min;
+        // the rect is from the last frame, zero before the first one
+        if range <= 0.0 || total <= 0.0 {
+            return;
+        }
+        split.fraction = match range < total {
+            true => left_min / total,
+            false => split
+                .fraction
+                .clamp(left_min / range, 1.0 - right_min / range),
+        };
+    });
+}
+
+/// Minimum size of a node with all tab areas below it.
+fn min_node_size(tree: &Tree<Tab>, index: NodeIndex) -> egui::Vec2 {
+    if index.0 >= tree.len() {
+        return egui::Vec2::ZERO;
+    }
+    let children = || {
+        (
+            min_node_size(tree, index.left()),
+            min_node_size(tree, index.right()),
+        )
+    };
+    match &tree[index] {
+        Node::Empty => egui::Vec2::ZERO,
+        // tabs of one area share its space
+        Node::Leaf(leaf) => leaf
+            .tabs()
+            .iter()
+            .map(tab_min_size)
+            .fold(egui::Vec2::ZERO, egui::Vec2::max),
+        // side by side
+        Node::Horizontal(_) => {
+            let (left, right) = children();
+            egui::vec2(left.x + right.x, left.y.max(right.y))
+        }
+        // stacked
+        Node::Vertical(_) => {
+            let (top, bottom) = children();
+            egui::vec2(top.x.max(bottom.x), top.y + bottom.y)
+        }
     }
 }
 
@@ -459,7 +548,7 @@ fn status_bar(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action>) {
         };
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let ram = memory_stats::memory_stats().map_or(EMPTY_CELL.to_string(), |stats| {
-                humansize::format_size(stats.physical_mem, humansize::BINARY)
+                format_size(stats.physical_mem as u64)
             });
             ui.label(icon_text(icon::MEMORY, &ram))
                 .on_hover_text("RAM used by this app");
@@ -666,7 +755,7 @@ fn add_install_form(
         .installs
         .keys()
         .any(|id| id.eq_ignore_ascii_case(&folder_name))
-        .then_some("install id already used");
+        .then_some("install name already used");
 
     let mut back = false;
     ui.horizontal(|ui| {
@@ -680,11 +769,13 @@ fn add_install_form(
     });
     ui.separator();
     ui.add_enabled_ui(!running, |ui| {
-        add_install_inputs(ui, state, actions, draft, id_error, latest.as_deref())
+        add_install_inputs(ui, state, actions, draft, latest.as_deref())
     });
     if let Some(task) = task {
         install_progress(ui, task);
     }
+    // the started install creates the folder, its own name is no error
+    form_warning(ui, id_error.filter(|_| !running));
     ui.horizontal(|ui| {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let can_download =
@@ -719,6 +810,21 @@ fn add_install_form(
     back
 }
 
+/// Warning line of a form above its buttons, empty without a warning so nothing shifts.
+fn form_warning(ui: &mut Ui, warning: Option<&str>) {
+    match warning {
+        Some(warning) => {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                icon_text(icon::WARNING, warning),
+            );
+        }
+        None => {
+            ui.label("");
+        }
+    }
+}
+
 /// Progress of a running install task, or its error.
 fn install_progress(ui: &mut Ui, task: &InstallTask) {
     if let Fetch::Failed(e) = &task.result {
@@ -739,21 +845,22 @@ fn install_progress(ui: &mut Ui, task: &InstallTask) {
         total => progress.bytes_written as f32 / total as f32,
     };
     let stage = match stage {
-        InstallStage::Verifying => "Verifying cached",
+        InstallStage::Verifying => "Verifying",
         InstallStage::Downloading => "Downloading",
         InstallStage::Unpacking => "Unpacking",
     };
     ui.label(format!(
         "{stage} {} / {}",
-        humansize::format_size(progress.bytes_written, humansize::BINARY),
-        humansize::format_size(progress.bytes_total, humansize::BINARY),
+        format_size(progress.bytes_written),
+        format_size(progress.bytes_total),
     ));
     ui.add(
         egui::ProgressBar::new(fraction)
             .show_percentage()
             .animate(true),
     );
-    ui.add(egui::Label::new(RichText::new(&progress.current_file).weak()).truncate());
+    let file = elide_start(ui, &progress.current_file, ui.available_width());
+    ui.add(egui::Label::new(RichText::new(file).weak()).truncate());
 }
 
 fn add_install_inputs(
@@ -761,14 +868,13 @@ fn add_install_inputs(
     state: &AppState,
     actions: &mut Vec<Action>,
     draft: &mut AddInstallDraft,
-    id_error: Option<&str>,
     latest: Option<&str>,
 ) {
     let latest_text = latest.map_or(LATEST_VERSION.to_string(), |latest| {
         format!("{LATEST_VERSION} ({latest})")
     });
     details_grid("add_install_grid").show(ui, |ui| {
-        detail_key(ui, "Install ID");
+        detail_key(ui, "Name");
         let id_input = ui.add(
             egui::TextEdit::singleline(&mut draft.id)
                 .hint_text("folder name")
@@ -778,44 +884,39 @@ fn add_install_inputs(
             draft.auto_id = draft.id.is_empty();
         }
         ui.end_row();
-        if let Some(error) = id_error {
-            ui.label("");
-            ui.colored_label(ui.visuals().warn_fg_color, icon_text(icon::WARNING, error));
-            ui.end_row();
-        }
-        detail_key(ui, "Game Version");
-        ui.horizontal(|ui| {
-            match &state.versions {
-                Fetch::Loading(_) => {
-                    ui.spinner();
-                    ui.weak("loading versions...");
-                }
-                Fetch::Failed(e) => {
-                    ui.colored_label(ui.visuals().error_fg_color, e);
-                    if ui
-                        .button(icon_text(icon::ARROWS_CLOCKWISE, "Retry"))
-                        .clicked()
-                    {
-                        actions.push(Action::LoadVersions);
-                    }
-                }
-                Fetch::Loaded(downloads) => {
-                    egui::ComboBox::from_id_salt("add_install_version")
-                        .selected_text(draft.version.as_deref().unwrap_or(&latest_text))
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut draft.version, None, &latest_text);
-                            downloads
-                                .get_versions(draft.show_unstable)
-                                .into_iter()
-                                .for_each(|version| {
-                                    let text = version.clone();
-                                    ui.selectable_value(&mut draft.version, Some(version), text);
-                                });
-                        });
+        detail_key(ui, "Version");
+        ui.horizontal(|ui| match &state.versions {
+            Fetch::Loading(_) => {
+                ui.spinner();
+                ui.weak("loading versions...");
+            }
+            Fetch::Failed(e) => {
+                ui.colored_label(ui.visuals().error_fg_color, e);
+                if ui
+                    .button(icon_text(icon::ARROWS_CLOCKWISE, "Retry"))
+                    .clicked()
+                {
+                    actions.push(Action::LoadVersions);
                 }
             }
-            ui.checkbox(&mut draft.show_unstable, "Show unstable");
+            Fetch::Loaded(downloads) => {
+                egui::ComboBox::from_id_salt("add_install_version")
+                    .selected_text(draft.version.as_deref().unwrap_or(&latest_text))
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut draft.version, None, &latest_text);
+                        downloads
+                            .get_versions(draft.show_unstable)
+                            .into_iter()
+                            .for_each(|version| {
+                                let text = version.clone();
+                                ui.selectable_value(&mut draft.version, Some(version), text);
+                            });
+                    });
+            }
         });
+        ui.end_row();
+        ui.label("");
+        ui.checkbox(&mut draft.show_unstable, "Unstable");
         ui.end_row();
     });
 }
@@ -899,7 +1000,7 @@ fn install_details(ui: &mut Ui, state: &AppState, install: &Install, actions: &m
         detail_key(ui, "Size");
         ui.label(install.size.as_deref().unwrap_or(EMPTY_CELL));
         ui.end_row();
-        detail_key(ui, "Game Version");
+        detail_key(ui, "Version");
         ui.label(game_version(install).unwrap_or(EMPTY_CELL));
         ui.end_row();
         detail_key(ui, "Status");
@@ -1074,15 +1175,11 @@ fn add_instance_form(
         );
         create |= name_input.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
         ui.end_row();
-        if let Some(error) = name_error {
-            ui.label("");
-            ui.colored_label(ui.visuals().warn_fg_color, icon_text(icon::WARNING, error));
-            ui.end_row();
-        }
         detail_key(ui, "Install");
         ui.horizontal(|ui| install_select(ui, state, draft));
         ui.end_row();
     });
+    form_warning(ui, name_error);
     ui.horizontal(|ui| {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             create |= ui
@@ -1734,4 +1831,14 @@ fn settings(
         });
         ui.end_row();
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn app_icon_decodes() {
+        assert!(eframe::icon_data::from_png_bytes(APP_ICON_PNG).is_ok());
+    }
 }

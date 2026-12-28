@@ -1,9 +1,12 @@
 use super::state::Action;
 use crate::core::install::{Install, State};
-use eframe::egui::{AsIdSalt, Button, Color32, Response, RichText, Ui, Visuals};
+use eframe::egui::{self, AsIdSalt, Button, Color32, Response, RichText, Ui, Visuals};
 use egui_phosphor::regular as icon;
 use std::path::Path;
 use std::time::Duration;
+
+/// marks text cut off at the start
+const ELLIPSIS: char = '\u{2026}';
 
 const PLAY_FILL: Color32 = Color32::from_rgb(160, 0, 143);
 const PLAY_TEXT: Color32 = Color32::WHITE;
@@ -95,13 +98,49 @@ pub fn open_button(
 
 /// Link showing `path`, opens it in the system file browser. Full path on hover.
 pub fn path_link(ui: &mut Ui, path: &Path, actions: &mut Vec<Action>) -> Response {
+    let full = path.display().to_string();
+    let icon_width = text_width(ui, &icon_text(icon::FOLDER_OPEN, ""));
+    let shown = elide_start(ui, &full, ui.available_width() - icon_width);
     let response = ui
-        .link(icon_text(icon::FOLDER_OPEN, &path.display().to_string()))
-        .on_hover_text(path.display().to_string());
+        .link(icon_text(icon::FOLDER_OPEN, &shown))
+        .on_hover_text(full);
     if response.clicked() {
         open_target(path, actions);
     }
     response
+}
+
+fn text_width(ui: &Ui, text: &str) -> f32 {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    ui.ctx().fonts_mut(|fonts| {
+        fonts
+            .layout_no_wrap(text.to_string(), font, Color32::PLACEHOLDER)
+            .size()
+            .x
+    })
+}
+
+/// `text` cut at the start to fit `max_width`, the end of a path is the specific part.
+pub fn elide_start(ui: &Ui, text: &str, max_width: f32) -> String {
+    if text_width(ui, text) <= max_width {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let tail = |kept: usize| -> String {
+        std::iter::once(ELLIPSIS)
+            .chain(chars[chars.len() - kept..].iter().copied())
+            .collect()
+    };
+    // longest end of the text that fits after the ellipsis
+    let (mut fits, mut too_long) = (0, chars.len());
+    while too_long - fits > 1 {
+        let kept = (fits + too_long) / 2;
+        match text_width(ui, &tail(kept)) <= max_width {
+            true => fits = kept,
+            false => too_long = kept,
+        }
+    }
+    tail(fits)
 }
 
 /// Red button with a trash icon for deleting user data.
