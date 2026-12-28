@@ -8,7 +8,12 @@ use std::time::Duration;
 /// marks text cut off at the start
 const ELLIPSIS: char = '\u{2026}';
 
-const PLAY_FILL: Color32 = Color32::from_rgb(160, 0, 143);
+/// play button fill, dark enough for white text in both modes
+const PLAY_FILL_DARK: Color32 = Color32::from_rgb(46, 139, 58);
+const PLAY_FILL_LIGHT: Color32 = Color32::from_rgb(30, 120, 45);
+/// running marker drawn on the panel background
+const RUNNING_DARK: Color32 = Color32::from_rgb(110, 205, 110);
+const RUNNING_LIGHT: Color32 = Color32::from_rgb(25, 110, 40);
 const PLAY_TEXT: Color32 = Color32::WHITE;
 const DELETE_TEXT: Color32 = Color32::WHITE;
 /// time to click delete a second time
@@ -39,7 +44,12 @@ pub fn play_button(ui: &mut Ui, can_launch: bool, running: bool) -> Response {
     let text = RichText::new(icon_text(icon, label))
         .strong()
         .color(PLAY_TEXT);
-    let response = ui.add_enabled(can_launch && !running, Button::new(text).fill(PLAY_FILL));
+    let fill = if ui.visuals().dark_mode {
+        PLAY_FILL_DARK
+    } else {
+        PLAY_FILL_LIGHT
+    };
+    let response = ui.add_enabled(can_launch && !running, Button::new(text).fill(fill));
     if running {
         response.on_disabled_hover_text("the game of this instance is already running")
     } else {
@@ -49,7 +59,12 @@ pub fn play_button(ui: &mut Ui, can_launch: bool, running: bool) -> Response {
 
 /// Marker for an instance whose game is running.
 pub fn running_marker(ui: &mut Ui) {
-    ui.colored_label(PLAY_FILL, icon::GAME_CONTROLLER)
+    let color = if ui.visuals().dark_mode {
+        RUNNING_DARK
+    } else {
+        RUNNING_LIGHT
+    };
+    ui.colored_label(color, icon::GAME_CONTROLLER)
         .on_hover_text("running");
 }
 

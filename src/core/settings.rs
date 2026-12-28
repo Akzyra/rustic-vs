@@ -15,9 +15,10 @@ pub enum Theme {
     #[default]
     Light,
     Dark,
+    Vintage,
 }
 
-pub const THEMES: &[Theme] = &[Theme::Light, Theme::Dark];
+pub const THEMES: &[Theme] = &[Theme::Light, Theme::Dark, Theme::Vintage];
 
 /// App settings, `U` holds frontend specific data stored in the same file.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]

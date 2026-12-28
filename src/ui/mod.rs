@@ -1,5 +1,6 @@
 mod components;
 mod state;
+mod theme;
 
 use crate::core::client_settings::{
     self, ClientFile, ClientSettings, ClientValues, GAME_GUI_SCALE_OFFSCREEN, GAME_GUI_SCALE_RANGE,
@@ -7,7 +8,7 @@ use crate::core::client_settings::{
 };
 use crate::core::install::Install;
 use crate::core::instance::{BROKEN_CONFIG_NAME, Instance};
-use crate::core::settings::{THEMES, Theme};
+use crate::core::settings::THEMES;
 use crate::core::utils::{ensure_data_dirs, format_size};
 use components::{
     IfMissing, danger_button, delete_button, elide_start, game_version, icon_text, install_label,
@@ -90,7 +91,7 @@ pub fn run(cwd: &Path) -> eframe::Result {
             // keep only the GPU texture of loaded images, not the file and decoded pixels
             cc.egui_ctx
                 .options_mut(|options| options.reduce_texture_memory = true);
-            cc.egui_ctx.set_theme(egui_theme(&state.settings.theme));
+            theme::apply(&cc.egui_ctx, &state.settings.theme);
             state.apply(Action::LoadNews);
             state.apply(Action::LoadVersions);
             Ok(Box::new(RusticApp {
@@ -152,13 +153,6 @@ impl eframe::App for StartupError {
     }
 }
 
-fn egui_theme(theme: &Theme) -> egui::Theme {
-    match theme {
-        Theme::Light => egui::Theme::Light,
-        Theme::Dark => egui::Theme::Dark,
-    }
-}
-
 struct RusticApp {
     state: AppState,
     /// owned here so the tabs can borrow `state`, copied into the settings on save
@@ -189,7 +183,7 @@ impl RusticApp {
                 }
             }
             Action::SetTheme(theme) => {
-                ctx.set_theme(egui_theme(&theme));
+                theme::apply(ctx, &theme);
                 self.state.apply(Action::SetTheme(theme));
             }
             Action::CreateInstance { name, install_id } => {
