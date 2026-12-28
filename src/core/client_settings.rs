@@ -9,7 +9,7 @@ use serde_json::{Map, Serializer, Value};
 use std::fs;
 use std::io;
 use std::ops::RangeInclusive;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use thiserror::Error;
 
 pub const FILE_NAME: &str = "clientsettings.json";
@@ -303,16 +303,18 @@ impl ClientSettings {
         if !paths.iter().any(|path| path == GAME_MODS_PATH) {
             problems.push(format!("\"{GAME_MODS_PATH}\" of the game is missing"));
         }
-        if !paths
-            .iter()
-            .any(|path| same_path(Path::new(path), instance_mods))
-        {
+        if !paths.iter().any(|path| is_own_mods(path, instance_mods)) {
             problems.push(format!("{} is missing", instance_mods.display()));
         }
-        paths
-            .iter()
-            .filter(|path| is_stale(path, instance_mods))
-            .for_each(|path| problems.push(format!("{path} is not this instance")));
+        paths.iter().for_each(|path| {
+            if is_relative_instance_path(path, instance_mods) {
+                problems.push(format!(
+                    "{path} is relative, the game reads it from its install folder"
+                ));
+            } else if is_stale(path, instance_mods) {
+                problems.push(format!("{path} is not this instance"));
+            }
+        });
         problems
     }
 
@@ -321,7 +323,8 @@ impl ClientSettings {
         let own = instance_mods.display().to_string();
         let others = self.mod_paths().into_iter().filter(|path| {
             path != GAME_MODS_PATH
-                && !same_path(Path::new(path), instance_mods)
+                && !is_own_mods(path, instance_mods)
+                && !is_relative_instance_path(path, instance_mods)
                 && !is_stale(path, instance_mods)
         });
         let paths: Vec<Value> = [GAME_MODS_PATH.to_string(), own]
@@ -333,29 +336,48 @@ impl ClientSettings {
     }
 }
 
-fn same_path(a: &Path, b: &Path) -> bool {
-    a == b
-        || fs::canonicalize(a)
-            .ok()
-            .zip(fs::canonicalize(b).ok())
-            .is_some_and(|(a, b)| a == b)
+/// The game resolves relative entries from its install folder, only an absolute path can be
+/// the instance Mods folder.
+fn is_own_mods(path: &str, instance_mods: &Path) -> bool {
+    let path = Path::new(path);
+    path.is_absolute()
+        && (path == instance_mods
+            || fs::canonicalize(path)
+                .ok()
+                .zip(fs::canonicalize(instance_mods).ok())
+                .is_some_and(|(path, own)| path == own))
+}
+
+/// Folder of all instances, `<data>/instances/<id>/Mods` up two levels.
+fn instances_dir(instance_mods: &Path) -> Option<&Path> {
+    instance_mods.parent().and_then(Path::parent)
+}
+
+/// `path` lies in the instances folder, both canonical so different spellings match.
+fn is_in_instances(path: &Path, instance_mods: &Path) -> bool {
+    fs::canonicalize(path)
+        .ok()
+        .zip(instances_dir(instance_mods).and_then(|dir| fs::canonicalize(dir).ok()))
+        .is_some_and(|(path, dir)| path.starts_with(dir))
+}
+
+/// Relative entry meant for an instance: from this app's data folder it points into the
+/// instances folder, the game resolves it from its install folder and finds nothing.
+fn is_relative_instance_path(path: &str, instance_mods: &Path) -> bool {
+    let path = Path::new(path);
+    let data_dir = instances_dir(instance_mods).and_then(Path::parent);
+    !path.is_absolute()
+        && path != Path::new(GAME_MODS_PATH)
+        && data_dir.is_some_and(|dir| is_in_instances(&dir.join(path), instance_mods))
 }
 
 /// Absolute entry that is gone, or the Mods folder of another instance (copied or moved).
 fn is_stale(path: &str, instance_mods: &Path) -> bool {
     let path = Path::new(path);
-    if !path.is_absolute() || same_path(path, instance_mods) {
+    if !path.is_absolute() || is_own_mods(&path.to_string_lossy(), instance_mods) {
         return false;
     }
-    let instances_dir: Option<PathBuf> = instance_mods
-        .parent()
-        .and_then(Path::parent)
-        .and_then(|dir| fs::canonicalize(dir).ok());
-    let in_instances = fs::canonicalize(path)
-        .ok()
-        .zip(instances_dir)
-        .is_some_and(|(path, dir)| path.starts_with(dir));
-    !path.exists() || in_instances
+    !path.exists() || is_in_instances(path, instance_mods)
 }
 
 #[cfg(test)]
@@ -438,6 +460,42 @@ mod tests {
         };
         assert!(settings.apply(&values).is_ok());
         assert!(settings.values().multiple_instances);
+    }
+
+    #[test]
+    fn relative_instance_path_is_a_problem() {
+        // relative to the data folder, as the user may write it
+        let data_dir = std::env::temp_dir().join("rustic-vs-test-relative");
+        let mods = data_dir.join("instances").join("test").join("Mods");
+        let dir_created = fs::create_dir_all(&mods).is_ok();
+        let relative = Path::new("instances")
+            .join("test")
+            .join("Mods")
+            .display()
+            .to_string();
+        let input = format!(
+            "{{\n  \"stringListSettings\": {{\n    \"modPaths\": [\n      \"Mods\",\n      {}\n    ]\n  }}\n}}",
+            serde_json::to_string(&relative).unwrap_or_default()
+        );
+        let settings = ClientSettings::parse(&input);
+        let problems = settings
+            .as_ref()
+            .map(|settings| settings.mod_path_problems(&mods))
+            .unwrap_or_default();
+        let fixed = settings.ok().and_then(|mut settings| {
+            settings.fix_mod_paths(&mods).ok()?;
+            Some(settings.mod_paths())
+        });
+        if dir_created {
+            fs::remove_dir_all(&data_dir).ok();
+        }
+        assert!(dir_created);
+        // missing absolute path and the relative entry
+        assert_eq!(problems.len(), 2, "{problems:?}");
+        assert_eq!(
+            fixed,
+            Some(vec![GAME_MODS_PATH.to_string(), mods.display().to_string()])
+        );
     }
 
     #[test]
