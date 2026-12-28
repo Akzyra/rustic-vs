@@ -1342,12 +1342,28 @@ fn mods(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action>, filter: &mut S
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             open_button(
                 ui,
-                icon::FOLDER_OPEN,
+                &icon_text(icon::FOLDER_OPEN, "Folder"),
                 Some(&instance.mods_path()),
                 IfMissing::Create,
                 actions,
             )
             .on_hover_text("open mods folder");
+            let checking = state
+                .active_mod_updates()
+                .is_some_and(|updates| updates.result.is_loading());
+            let reason = match (checking, state.can_check_mod_updates()) {
+                (true, _) => Some("checking"),
+                (false, false) => Some("needs an install with a known game version"),
+                (false, true) => None,
+            };
+            let check = ui.add_enabled(
+                reason.is_none(),
+                egui::Button::new(icon_text(icon::ARROW_CLOCKWISE, "Check updates")),
+            );
+            if check.clicked() {
+                actions.push(Action::CheckModUpdates);
+            }
+            hover_reason(check, reason);
             ui.add_space(FILTER_GAP);
             filter_edit(ui, "mods_filter", filter);
         });
@@ -1381,13 +1397,27 @@ fn mods(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action>, filter: &mut S
             .column(Column::auto().resizable(false))
             .column(Column::exact(AUTHORS_COLUMN_WIDTH))
             .header(row_height, |mut header| {
-                ["", "Mod", "Version", "Authors"]
-                    .into_iter()
-                    .for_each(|title| {
-                        header.col(|ui| {
-                            ui.strong(title);
-                        });
+                header.col(|_| {});
+                header.col(|ui| {
+                    ui.strong("Mod");
+                });
+                header.col(|ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.strong("Version");
+                        // the check runs in the background, a failure only hides the markers
+                        if let Some(Fetch::Failed(e)) =
+                            state.active_mod_updates().map(|u| &u.result)
+                        {
+                            ui.label(
+                                RichText::new(icon::WARNING).color(ui.visuals().warn_fg_color),
+                            )
+                            .on_hover_text(format!("update check failed: {e}"));
+                        }
                     });
+                });
+                header.col(|ui| {
+                    ui.strong("Authors");
+                });
             })
             .body(|mut body| {
                 mods.iter().for_each(|&m| {
@@ -1440,10 +1470,28 @@ fn mods(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action>, filter: &mut S
                             ui.label(name).on_hover_text(hover);
                         });
                         row.col(|ui| {
-                            ui.weak(
-                                info.and_then(|info| info.version.as_deref())
-                                    .unwrap_or(EMPTY_CELL),
-                            );
+                            let version = info.and_then(|info| info.version.as_deref());
+                            let newer =
+                                state
+                                    .active_mod_updates()
+                                    .zip(info)
+                                    .and_then(|(updates, info)| {
+                                        updates.newer_version(info.mod_id.as_deref()?, version?)
+                                    });
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                match (version, newer) {
+                                    (Some(version), Some(newer)) => {
+                                        let text = icon_text(icon::ARROW_CIRCLE_UP, version);
+                                        ui.label(
+                                            RichText::new(text).color(ui.visuals().hyperlink_color),
+                                        )
+                                        .on_hover_text(format!("update available: {newer}"));
+                                    }
+                                    _ => {
+                                        ui.weak(version.unwrap_or(EMPTY_CELL));
+                                    }
+                                }
+                            });
                         });
                         row.col(|ui| {
                             let authors =

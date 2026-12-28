@@ -5,10 +5,11 @@ use crate::core::running::GameMonitor;
 use crate::core::settings::{Settings, Theme, lenient, load_settings, or_default};
 use crate::core::utils::{get_folder_size, launch_game};
 use crate::vs::api::{Downloads, FeedEntry, load_news_feed, load_versions};
+use crate::vs::moddb::{ModSpec, install_information};
 use crate::vs::{DownloadStage, Progress, cache_dir, clear_cache, download_vs, unpack_vs};
 use egui_dock::DockState;
 use serde::{Deserialize, Deserializer, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::fmt::Display;
 use std::io;
@@ -156,6 +157,44 @@ impl<T: Send + 'static> Fetch<T> {
 
 pub type NewsFeed = Fetch<Vec<FeedEntry>>;
 
+/// What a mod update check was made for, a change starts a new check.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ModUpdateKey {
+    game_version: String,
+    specs: Vec<ModSpec>,
+}
+
+/// ModDB update check of the active instance's mods.
+pub struct ModUpdates {
+    key: ModUpdateKey,
+    /// newest compatible version by mod id, only mods the ModDB offers one for
+    pub result: Fetch<HashMap<String, String>>,
+}
+
+impl ModUpdates {
+    /// Newer version of an installed mod, `None` while loading or if it is current.
+    pub fn newer_version(&self, mod_id: &str, installed: &str) -> Option<&str> {
+        let Fetch::Loaded(offered) = &self.result else {
+            return None;
+        };
+        offered
+            .get(mod_id)
+            .map(String::as_str)
+            .filter(|offered| is_newer(installed, offered))
+    }
+}
+
+/// `offered` is newer by semver, or just different if either does not parse.
+fn is_newer(installed: &str, offered: &str) -> bool {
+    match (
+        semver::Version::parse(installed),
+        semver::Version::parse(offered),
+    ) {
+        (Ok(installed), Ok(offered)) => offered > installed,
+        _ => installed != offered,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InstallStage {
     Verifying,
@@ -202,6 +241,8 @@ pub enum Action {
     Refresh,
     LoadNews,
     LoadVersions,
+    /// check the active instance's mods for updates again
+    CheckModUpdates,
     SetActiveInstance(String),
     SelectInstance(String),
     /// select an instance, scroll to its row and focus the Instances tab, active stays
@@ -263,6 +304,8 @@ pub struct AppState {
     pub versions: Fetch<Downloads>,
     /// running or failed install download, removed on success
     pub install_task: Option<InstallTask>,
+    /// update checks by instance id, kept when switching instances
+    mod_updates: HashMap<String, ModUpdates>,
     /// errors of user actions, newest last, cleared by the user
     pub errors: Vec<ErrorEntry>,
     /// formatted size of the download cache, `None` if it is missing
@@ -292,6 +335,7 @@ impl AppState {
             news: NewsFeed::Loaded(Vec::new()),
             versions: Fetch::Loaded(Downloads::default()),
             install_task: None,
+            mod_updates: HashMap::new(),
             errors: Vec::new(),
             cache_size: get_folder_size(&cache_dir()),
             selected_install: None,
@@ -347,10 +391,18 @@ impl AppState {
         match action {
             Action::Refresh => {
                 self.reload();
+                // checked again on the next poll
+                self.mod_updates.clear();
                 self.apply(Action::LoadVersions);
             }
             Action::LoadNews => self.news = Fetch::spawn("news feed", load_news_feed()),
             Action::LoadVersions => self.versions = Fetch::spawn("versions", load_versions()),
+            Action::CheckModUpdates => {
+                if let Some(id) = self.settings.active_instance.as_ref() {
+                    // checked again on the next poll
+                    self.mod_updates.remove(id);
+                }
+            }
             Action::SetActiveInstance(id) => self.settings.active_instance = Some(id),
             Action::SelectInstance(id) => self.selected_instance = Some(id),
             // the filter and the tab are owned by the app
@@ -438,7 +490,13 @@ impl AppState {
 
     /// Background work is running, the UI polls for results while this is true.
     pub fn is_busy(&self) -> bool {
-        self.news.is_loading() || self.versions.is_loading() || self.is_installing()
+        self.news.is_loading()
+            || self.versions.is_loading()
+            || self.is_installing()
+            || self
+                .mod_updates
+                .values()
+                .any(|updates| updates.result.is_loading())
     }
 
     /// An install task is downloading, unpacking or cleaning up.
@@ -451,6 +509,7 @@ impl AppState {
     pub fn poll(&mut self) {
         self.news.poll();
         self.versions.poll();
+        self.check_mod_updates();
         if self
             .last_running_scan
             .is_none_or(|scan| scan.elapsed() >= RUNNING_SCAN_INTERVAL)
@@ -477,6 +536,75 @@ impl AppState {
         }
         self.installs = load_installs(&self.cwd);
         self.cache_size = get_folder_size(&cache_dir());
+    }
+
+    /// Update check of the active instance, `None` before it started.
+    pub fn active_mod_updates(&self) -> Option<&ModUpdates> {
+        self.mod_updates
+            .get(self.settings.active_instance.as_ref()?)
+    }
+
+    /// The active instance has a game version and mods with id and version.
+    pub fn can_check_mod_updates(&self) -> bool {
+        self.mod_update_key().is_some()
+    }
+
+    fn mod_update_key(&self) -> Option<ModUpdateKey> {
+        self.active().and_then(|instance| {
+            let game_version = super::components::game_version(self.install_of(instance)?)?;
+            let specs: Vec<ModSpec> = instance
+                .mods
+                .iter()
+                .filter_map(|m| {
+                    let info = m.info.as_ref().ok()?;
+                    Some(ModSpec {
+                        id: info.mod_id.clone()?,
+                        version: Some(info.version.clone()?),
+                    })
+                })
+                .collect();
+            (!specs.is_empty()).then(|| ModUpdateKey {
+                game_version: game_version.to_string(),
+                specs,
+            })
+        })
+    }
+
+    /// Checks the active instance once, again only if its game version or mods changed.
+    fn check_mod_updates(&mut self) {
+        self.mod_updates
+            .values_mut()
+            .for_each(|updates| updates.result.poll());
+        let Some((id, key)) = self
+            .settings
+            .active_instance
+            .clone()
+            .zip(self.mod_update_key())
+        else {
+            return;
+        };
+        if self
+            .mod_updates
+            .get(&id)
+            .is_some_and(|updates| updates.key == key)
+        {
+            return;
+        }
+        let ModUpdateKey {
+            game_version,
+            specs,
+            ..
+        } = key.clone();
+        let result = Fetch::spawn("mod updates", async move {
+            let infos = install_information(&specs, Some(&game_version)).await?;
+            Ok::<_, crate::vs::moddb::ModDbError>(
+                infos
+                    .into_iter()
+                    .filter_map(|(id, info)| Some((id, info.recommended_upgrade?)))
+                    .collect(),
+            )
+        });
+        self.mod_updates.insert(id, ModUpdates { key, result });
     }
 
     fn download_install(&mut self, id: String, version: String) {
@@ -723,6 +851,7 @@ mod tests {
             news: NewsFeed::Loaded(Vec::new()),
             versions: Fetch::Loaded(Downloads::default()),
             install_task: None,
+            mod_updates: HashMap::new(),
             errors: Vec::new(),
             cache_size: None,
             selected_install: None,
@@ -731,6 +860,28 @@ mod tests {
             game_monitor: None,
             last_running_scan: None,
         }
+    }
+
+    #[test]
+    fn newer_version_compares_semver() {
+        let updates = ModUpdates {
+            key: ModUpdateKey {
+                game_version: String::new(),
+                specs: Vec::new(),
+            },
+            result: Fetch::Loaded(HashMap::from([
+                ("a".to_string(), "2.0.0".to_string()),
+                ("b".to_string(), "1.0.0-rc.1".to_string()),
+                ("c".to_string(), "v2".to_string()),
+            ])),
+        };
+        assert_eq!(updates.newer_version("a", "1.13.0"), Some("2.0.0"));
+        assert_eq!(updates.newer_version("a", "2.0.0"), None);
+        // another installed copy may be newer than the offered one
+        assert_eq!(updates.newer_version("a", "2.1.0"), None);
+        assert_eq!(updates.newer_version("b", "1.0.0"), None);
+        assert_eq!(updates.newer_version("c", "v1"), Some("v2"));
+        assert_eq!(updates.newer_version("missing", "1.0.0"), None);
     }
 
     #[test]
