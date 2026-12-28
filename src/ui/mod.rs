@@ -1783,16 +1783,17 @@ fn settings(
         ui.end_row();
 
         ui.label("Log level");
-        ui.horizontal(|ui| {
-            log::LevelFilter::iter().for_each(|level| {
-                if ui
-                    .selectable_label(state.settings.log_level == level, level.as_str())
-                    .clicked()
-                {
-                    actions.push(Action::SetLogLevel(level));
-                }
+        let mut level = state.settings.log_level;
+        egui::ComboBox::from_id_salt("log_level")
+            .selected_text(level.as_str())
+            .show_ui(ui, |ui| {
+                log::LevelFilter::iter().for_each(|option| {
+                    ui.selectable_value(&mut level, option, option.as_str());
+                });
             });
-        });
+        if level != state.settings.log_level {
+            actions.push(Action::SetLogLevel(level));
+        }
         ui.end_row();
 
         ui.label("Layout");
@@ -1800,36 +1801,35 @@ fn settings(
             actions.push(Action::ResetLayout);
         }
         ui.end_row();
+    });
 
-        let cache_dir = crate::vs::cache_dir();
-        ui.label("Download cache");
-        ui.horizontal(|ui| {
-            path_link(ui, &cache_dir, actions);
-            ui.weak(state.cache_size.as_deref().unwrap_or("empty"));
+    ui.separator();
+    ui.strong("Download cache");
+    ui.horizontal(|ui| {
+        match &state.cache_size {
+            Some(size) => ui.label(format!("{size} in")),
+            None => ui.weak("empty,"),
+        };
+        path_link(ui, &crate::vs::cache_dir(), actions);
+    });
+    // deleting while an install runs could remove the archive in use
+    let can_clear = !state.is_installing() && state.cache_size.is_some();
+    ui.add_enabled_ui(can_clear, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Older than");
+            ui.add(
+                egui::DragValue::new(cache_max_age_days)
+                    .range(CACHE_MAX_AGE_RANGE)
+                    .suffix(" days"),
+            );
+            if ui.button("Delete").clicked() {
+                actions.push(Action::ClearCache(Some(*cache_max_age_days)));
+            }
+            ui.separator();
+            if ui.button("Delete all").clicked() {
+                actions.push(Action::ClearCache(None));
+            }
         });
-        ui.end_row();
-
-        // deleting while an install runs could remove the archive in use
-        let can_clear = !state.is_installing() && state.cache_size.is_some();
-        ui.label("");
-        ui.add_enabled_ui(can_clear, |ui| {
-            ui.horizontal(|ui| {
-                ui.label("Older than");
-                ui.add(
-                    egui::DragValue::new(cache_max_age_days)
-                        .range(CACHE_MAX_AGE_RANGE)
-                        .suffix(" days"),
-                );
-                if ui.button("Delete").clicked() {
-                    actions.push(Action::ClearCache(Some(*cache_max_age_days)));
-                }
-                ui.separator();
-                if ui.button("Delete all").clicked() {
-                    actions.push(Action::ClearCache(None));
-                }
-            });
-        });
-        ui.end_row();
     });
 }
 
