@@ -35,6 +35,8 @@ const WINDOW_MIN_SIZE: [f32; 2] = [750.0, 500.0];
 /// smallest tab sizes, smaller tables and cards get clipped
 const INSTALLS_MIN_SIZE: egui::Vec2 = egui::vec2(250.0, 400.0);
 const INSTANCES_MIN_SIZE: egui::Vec2 = egui::vec2(450.0, 500.0);
+/// tables shrink to the space left by the card, the default of 200 would overlap it
+const TABLE_MIN_SCROLL_HEIGHT: f32 = 0.0;
 const TOOLBAR_FONT_SCALE: f32 = 1.2;
 const TOOLBAR_SPACING_SCALE: f32 = 1.3;
 const TOOLBAR_MARGIN: egui::Margin = egui::Margin::symmetric(8, 6);
@@ -410,6 +412,15 @@ impl TabViewer for Tabs<'_> {
         }
     }
 
+    /// Tables and the news scroll themselves, the dock's scroll area would give them unlimited
+    /// height. Horizontal scrolling would stop wrapping and eliding.
+    fn scroll_bars(&self, tab: &Tab) -> [bool; 2] {
+        match tab {
+            Tab::Settings => [false, true],
+            Tab::Instances | Tab::Installs | Tab::News => [false, false],
+        }
+    }
+
     fn is_closeable(&self, _tab: &Tab) -> bool {
         false
     }
@@ -719,7 +730,10 @@ fn install_list(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action>, tab: &
             if filter_row(ui, "install_filter", &mut tab.filter).clicked() {
                 tab.view = InstallsView::Add(AddInstallDraft::default());
             }
-            install_table(ui, state, selected, &tab.filter, actions);
+            // wide rows scroll sideways instead of overflowing the tab
+            egui::ScrollArea::horizontal().show(ui, |ui| {
+                install_table(ui, state, selected, &tab.filter, actions);
+            });
         });
 }
 
@@ -940,6 +954,7 @@ fn install_table(
     // selectable labels take the click, rows would not get selected
     ui.style_mut().interaction.selectable_labels = false;
     TableBuilder::new(ui)
+        .min_scrolled_height(TABLE_MIN_SCROLL_HEIGHT)
         .striped(true)
         .sense(egui::Sense::click())
         .cell_layout(Layout::left_to_right(Align::Center))
@@ -954,34 +969,36 @@ fn install_table(
                     });
                 });
         })
-        .body(|body| {
-            body.rows(row_height, installs.len(), |mut row| {
-                let install = installs[row.index()];
-                row.set_selected(selected.is_some_and(|selected| selected.id == install.id));
-                row.col(|ui| {
-                    install_label(ui, install, false);
+        // every row is laid out, so the auto columns fit all rows, not only the visible ones
+        .body(|mut body| {
+            installs.iter().for_each(|&install| {
+                body.row(row_height, |mut row| {
+                    row.set_selected(selected.is_some_and(|selected| selected.id == install.id));
+                    row.col(|ui| {
+                        install_label(ui, install, false);
+                    });
+                    row.col(|ui| {
+                        ui.weak(game_version(install).unwrap_or(EMPTY_CELL));
+                    });
+                    row.col(|ui| {
+                        ui.weak(install.size.as_deref().unwrap_or(EMPTY_CELL));
+                    });
+                    row.col(|ui| {
+                        // square icon button
+                        ui.spacing_mut().button_padding.x = ui.spacing().button_padding.y;
+                        open_button(
+                            ui,
+                            icon::FOLDER_OPEN,
+                            Some(&install.path),
+                            IfMissing::Disable,
+                            actions,
+                        )
+                        .on_hover_text("open folder");
+                    });
+                    if row.response().clicked() {
+                        actions.push(Action::SelectInstall(install.id.clone()));
+                    }
                 });
-                row.col(|ui| {
-                    ui.weak(game_version(install).unwrap_or(EMPTY_CELL));
-                });
-                row.col(|ui| {
-                    ui.weak(install.size.as_deref().unwrap_or(EMPTY_CELL));
-                });
-                row.col(|ui| {
-                    // square icon button
-                    ui.spacing_mut().button_padding.x = ui.spacing().button_padding.y;
-                    open_button(
-                        ui,
-                        icon::FOLDER_OPEN,
-                        Some(&install.path),
-                        IfMissing::Disable,
-                        actions,
-                    )
-                    .on_hover_text("open folder");
-                });
-                if row.response().clicked() {
-                    actions.push(Action::SelectInstall(install.id.clone()));
-                }
             });
         });
 }
@@ -1128,14 +1145,11 @@ fn instance_list(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action>, tab: 
             if filter_row(ui, "instance_filter", &mut tab.filter).clicked() {
                 tab.view = InstancesView::Add(InstanceDraft::default());
             }
-            instance_table(
-                ui,
-                state,
-                selected,
-                &tab.filter,
-                tab.scroll_to.take(),
-                actions,
-            );
+            let scroll_to = tab.scroll_to.take();
+            // wide rows scroll sideways instead of overflowing the tab
+            egui::ScrollArea::horizontal().show(ui, |ui| {
+                instance_table(ui, state, selected, &tab.filter, scroll_to, actions);
+            });
         });
 }
 
@@ -1221,7 +1235,7 @@ fn instance_table(
     let scroll_row = scroll_to.and_then(|id| instances.iter().position(|i| i.id == id));
     // selectable labels take the click, rows would not get selected
     ui.style_mut().interaction.selectable_labels = false;
-    let mut table = TableBuilder::new(ui);
+    let mut table = TableBuilder::new(ui).min_scrolled_height(TABLE_MIN_SCROLL_HEIGHT);
     if let Some(row) = scroll_row {
         table = table.scroll_to_row(row, Some(Align::Center));
     }
@@ -1241,59 +1255,61 @@ fn instance_table(
                     });
                 });
         })
-        .body(|body| {
-            body.rows(row_height, instances.len(), |mut row| {
-                let instance = instances[row.index()];
-                row.set_selected(selected.is_some_and(|selected| selected.id == instance.id));
-                row.col(|ui| {
-                    if ui
-                        .radio(active_id == Some(&instance.id), "")
-                        .on_hover_text("set active")
-                        .clicked()
-                    {
-                        actions.push(Action::SetActiveInstance(instance.id.clone()));
+        // every row is laid out, so the auto columns fit all rows, not only the visible ones
+        .body(|mut body| {
+            instances.iter().for_each(|&instance| {
+                body.row(row_height, |mut row| {
+                    row.set_selected(selected.is_some_and(|selected| selected.id == instance.id));
+                    row.col(|ui| {
+                        if ui
+                            .radio(active_id == Some(&instance.id), "")
+                            .on_hover_text("set active")
+                            .clicked()
+                        {
+                            actions.push(Action::SetActiveInstance(instance.id.clone()));
+                            actions.push(Action::SelectInstance(instance.id.clone()));
+                        }
+                    });
+                    row.col(|ui| {
+                        ui.label(&instance.name);
+                        if state.is_running(&instance.id) {
+                            running_marker(ui);
+                        }
+                    });
+                    row.col(|ui| {
+                        instance_install_label(
+                            ui,
+                            instance.install_id.as_deref(),
+                            state.install_of(instance),
+                        );
+                    });
+                    row.col(|ui| {
+                        ui.weak(instance.size.as_deref().unwrap_or(EMPTY_CELL));
+                    });
+                    row.col(|ui| {
+                        // square icon buttons
+                        ui.spacing_mut().button_padding.x = ui.spacing().button_padding.y;
+                        open_button(
+                            ui,
+                            icon::FOLDER_OPEN,
+                            Some(&instance.path),
+                            IfMissing::Disable,
+                            actions,
+                        )
+                        .on_hover_text("open folder");
+                        open_button(
+                            ui,
+                            icon::PUZZLE_PIECE,
+                            Some(&instance.mods_path()),
+                            IfMissing::Create,
+                            actions,
+                        )
+                        .on_hover_text("open mods folder");
+                    });
+                    if row.response().clicked() {
                         actions.push(Action::SelectInstance(instance.id.clone()));
                     }
                 });
-                row.col(|ui| {
-                    ui.label(&instance.name);
-                    if state.is_running(&instance.id) {
-                        running_marker(ui);
-                    }
-                });
-                row.col(|ui| {
-                    instance_install_label(
-                        ui,
-                        instance.install_id.as_deref(),
-                        state.install_of(instance),
-                    );
-                });
-                row.col(|ui| {
-                    ui.weak(instance.size.as_deref().unwrap_or(EMPTY_CELL));
-                });
-                row.col(|ui| {
-                    // square icon buttons
-                    ui.spacing_mut().button_padding.x = ui.spacing().button_padding.y;
-                    open_button(
-                        ui,
-                        icon::FOLDER_OPEN,
-                        Some(&instance.path),
-                        IfMissing::Disable,
-                        actions,
-                    )
-                    .on_hover_text("open folder");
-                    open_button(
-                        ui,
-                        icon::PUZZLE_PIECE,
-                        Some(&instance.mods_path()),
-                        IfMissing::Create,
-                        actions,
-                    )
-                    .on_hover_text("open mods folder");
-                });
-                if row.response().clicked() {
-                    actions.push(Action::SelectInstance(instance.id.clone()));
-                }
             });
         });
 }
