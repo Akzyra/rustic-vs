@@ -103,9 +103,10 @@ pub fn run(cwd: &Path) -> eframe::Result {
     )
 }
 
-/// Title and icon shared by all windows, a broken icon only logs a warning.
 fn base_viewport() -> egui::ViewportBuilder {
-    let viewport = egui::ViewportBuilder::default().with_title(WINDOW_TITLE);
+    let viewport = egui::ViewportBuilder::default()
+        .with_title(WINDOW_TITLE)
+        .with_app_id(crate::NAME);
     match eframe::icon_data::from_png_bytes(APP_ICON_PNG) {
         Ok(icon) => viewport.with_icon(icon),
         Err(e) => {
