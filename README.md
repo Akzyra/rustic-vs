@@ -20,9 +20,10 @@ Redone twice because I cannot decide what is good.
   + _GIFs do not play due to memory and lag issues, video cannot be shown_
 - [x] Install and manage multiple VS versions
 - [ ] Manage multiple instances, each standalone with its mods and configs
-  + [ ] create new instances
-  + [x] basic edit functions
-  + [ ] extended edit functions and notices
+  + [x] create new instances
+  + [x] edit functions:
+    * [x] Rustic: change display name and used install
+    * [x] Vintage Story: basic control for size/resolution, display warnings on unexpected values
   + [ ] basic mod management
 - [ ] ModDB downloads
   + [ ] basic downloads
@@ -35,6 +36,15 @@ Redone twice because I cannot decide what is good.
 <a href="screenshot.png">
   <img alt="compact egui rework" src="screenshot.png" width="400"/>
 </a>
+<a href="screenshot_tables.png">
+  <img alt="install and instance tables with details" src="screenshot_tables.png" width="400"/>
+</a>
+
+<a href="screenshot_add.png">
+  <img alt="forms to add new installs and instances" src="screenshot_add.png" width="400"/>
+</a>
+
+
 
 
 ## Thanks to
