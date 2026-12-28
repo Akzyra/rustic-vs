@@ -1,4 +1,5 @@
 use crate::core::client_settings::ClientFile;
+use crate::core::mods::{Mod, load_mods};
 use crate::core::utils::get_folder_size;
 use filenamify::filenamify;
 use indexmap::IndexMap;
@@ -39,6 +40,8 @@ pub struct Instance {
     /// the game's settings, reloaded when the game exits
     #[serde(skip)]
     pub client: ClientFile,
+    #[serde(skip)]
+    pub mods: Vec<Mod>,
 }
 
 pub type Instances = IndexMap<String, Instance>;
@@ -72,6 +75,7 @@ impl Instance {
             size: None,
             has_broken_config: false,
             client: ClientFile::Missing,
+            mods: Vec::new(),
         }
     }
 
@@ -126,6 +130,7 @@ impl Instance {
             size: None,
             has_broken_config: false,
             client: ClientFile::Missing,
+            mods: Vec::new(),
         });
         if instance.name.trim().is_empty() {
             instance.name.clone_from(&id);
@@ -135,11 +140,19 @@ impl Instance {
         instance.has_broken_config = broken_path.exists();
         instance.client = ClientFile::load(&dir_path);
         instance.path = dir_path;
+        instance.reload_mods();
         Ok(instance)
     }
 
     pub fn reload(&mut self) {
         self.size = get_folder_size(&self.path);
+        self.reload_mods();
+    }
+
+    pub fn reload_mods(&mut self) {
+        self.mods = load_mods(&self.mods_path())
+            .inspect_err(|e| log::warn!("reading mods of `{}` failed: {e}", self.id))
+            .unwrap_or_default();
     }
 
     pub fn mods_path(&self) -> PathBuf {

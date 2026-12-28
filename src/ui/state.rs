@@ -299,13 +299,16 @@ impl AppState {
             .collect();
         if running != self.running {
             log::info!("running instances: {running:?}");
-            // the game writes its settings on exit
+            // the game writes its settings on exit, its mod browser installs mods
             self.instances
                 .values_mut()
                 .filter(|instance| {
                     self.running.contains(&instance.id) && !running.contains(&instance.id)
                 })
-                .for_each(|instance| instance.client = ClientFile::load(&instance.path));
+                .for_each(|instance| {
+                    instance.client = ClientFile::load(&instance.path);
+                    instance.reload_mods();
+                });
             self.running = running;
         }
         self.last_running_scan = Some(Instant::now());

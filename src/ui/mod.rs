@@ -1239,9 +1239,9 @@ fn instance_table(
         .cell_layout(Layout::left_to_right(Align::Center))
         .column(Column::auto().resizable(false))
         .column(Column::remainder())
-        .columns(Column::auto().resizable(false), 3)
+        .columns(Column::auto().resizable(false), 4)
         .header(row_height, |mut header| {
-            ["", "Instance", "Install", "Size", ""]
+            ["", "Instance", "Install", "Mods", "Size", ""]
                 .into_iter()
                 .for_each(|title| {
                     header.col(|ui| {
@@ -1276,6 +1276,9 @@ fn instance_table(
                             instance.install_id.as_deref(),
                             state.install_of(instance),
                         );
+                    });
+                    row.col(|ui| {
+                        ui.weak(instance.mods.len().to_string());
                     });
                     row.col(|ui| {
                         ui.weak(instance.size.as_deref().unwrap_or(EMPTY_CELL));
