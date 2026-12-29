@@ -758,10 +758,11 @@ fn install_list(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action>, tab: &
             if filter_row(ui, "install_filter", &mut tab.filter).clicked() {
                 tab.view = InstallsView::Add(AddInstallDraft::default());
             }
-            // wide rows scroll sideways instead of overflowing the tab
-            egui::ScrollArea::horizontal().show(ui, |ui| {
-                install_table(ui, state, selected, &tab.filter, actions);
-            });
+            egui::ScrollArea::horizontal()
+                .auto_shrink(false)
+                .show(ui, |ui| {
+                    install_table(ui, state, selected, &tab.filter, actions);
+                });
         });
 }
 
@@ -1174,10 +1175,11 @@ fn instance_list(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action>, tab: 
                 tab.view = InstancesView::Add(InstanceDraft::default());
             }
             let scroll_to = tab.scroll_to.take();
-            // wide rows scroll sideways instead of overflowing the tab
-            egui::ScrollArea::horizontal().show(ui, |ui| {
-                instance_table(ui, state, selected, &tab.filter, scroll_to, actions);
-            });
+            egui::ScrollArea::horizontal()
+                .auto_shrink(false)
+                .show(ui, |ui| {
+                    instance_table(ui, state, selected, &tab.filter, scroll_to, actions);
+                });
         });
 }
 
@@ -1390,129 +1392,131 @@ fn mods(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action>, filter: &mut S
         .collect();
     mods.sort_by(|a, b| cmp_names(a.name(), b.name()));
     let row_height = ui.spacing().interact_size.y;
-    // wide rows scroll sideways instead of overflowing the tab
-    egui::ScrollArea::horizontal().show(ui, |ui| {
-        TableBuilder::new(ui)
-            .min_scrolled_height(TABLE_MIN_SCROLL_HEIGHT)
-            .striped(true)
-            .cell_layout(Layout::left_to_right(Align::Center))
-            .column(Column::auto().resizable(false))
-            .column(Column::remainder())
-            .column(Column::auto().resizable(false))
-            .column(Column::exact(AUTHORS_COLUMN_WIDTH))
-            .header(row_height, |mut header| {
-                header.col(|_| {});
-                header.col(|ui| {
-                    ui.strong("Mod");
-                });
-                header.col(|ui| {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.strong("Version");
-                        // the check runs in the background, a failure only hides the markers
-                        if let Some(Fetch::Failed(e)) =
-                            state.active_mod_updates().map(|u| &u.result)
-                        {
-                            ui.label(
-                                RichText::new(icon::WARNING).color(ui.visuals().warn_fg_color),
-                            )
-                            .on_hover_text(format!("update check failed: {e}"));
-                        }
+    egui::ScrollArea::horizontal()
+        .auto_shrink(false)
+        .show(ui, |ui| {
+            TableBuilder::new(ui)
+                .min_scrolled_height(TABLE_MIN_SCROLL_HEIGHT)
+                .striped(true)
+                .cell_layout(Layout::left_to_right(Align::Center))
+                .column(Column::auto().resizable(false))
+                .column(Column::remainder())
+                .column(Column::auto().resizable(false))
+                .column(Column::exact(AUTHORS_COLUMN_WIDTH))
+                .header(row_height, |mut header| {
+                    header.col(|_| {});
+                    header.col(|ui| {
+                        ui.strong("Mod");
                     });
-                });
-                header.col(|ui| {
-                    ui.strong("Authors");
-                });
-            })
-            .body(|mut body| {
-                mods.iter().for_each(|&m| {
-                    let info = m.info.as_ref().ok();
-                    // `disabledMods` needs both
-                    let toggle_key = info
-                        .and_then(|info| info.mod_id.as_deref().zip(info.version.as_deref()))
-                        .ok_or_else(|| match &m.info {
-                            Err(e) => e.to_string(),
-                            Ok(_) => "modinfo.json has no mod id or version".to_string(),
-                        });
-                    let mut enabled = toggle_key.as_ref().map_or(true, |(mod_id, version)| {
-                        !is_mod_disabled(&disabled, mod_id, version)
-                    });
-                    body.row(row_height, |mut row| {
-                        row.col(|ui| {
-                            let reason = locked.clone().or(toggle_key.clone().err());
-                            let checkbox = ui.add_enabled(
-                                reason.is_none(),
-                                egui::Checkbox::without_text(&mut enabled),
-                            );
-                            if checkbox.changed()
-                                && let Ok((mod_id, version)) = toggle_key
+                    header.col(|ui| {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.strong("Version");
+                            // the check runs in the background, a failure only hides the markers
+                            if let Some(Fetch::Failed(e)) =
+                                state.active_mod_updates().map(|u| &u.result)
                             {
-                                actions.push(Action::SetModEnabled {
-                                    id: instance.id.clone(),
-                                    mod_id: mod_id.to_string(),
-                                    version: version.to_string(),
-                                    enabled,
-                                });
+                                ui.label(
+                                    RichText::new(icon::WARNING).color(ui.visuals().warn_fg_color),
+                                )
+                                .on_hover_text(format!("update check failed: {e}"));
                             }
-                            hover_reason(checkbox, reason.as_deref());
                         });
-                        row.col(|ui| {
-                            let name = match (&m.info, enabled) {
-                                (Err(_), _) => RichText::new(icon_text(icon::WARNING, m.name()))
-                                    .color(ui.visuals().warn_fg_color),
-                                (Ok(_), true) => RichText::new(m.name()),
-                                (Ok(_), false) => RichText::new(m.name()).weak(),
-                            };
-                            let hover = [
-                                info.and_then(|info| info.mod_id.as_deref()),
-                                Some(m.file_name.as_str()),
-                                info.and_then(|info| info.description.as_deref()),
-                            ]
-                            .into_iter()
-                            .flatten()
-                            .collect::<Vec<_>>()
-                            .join("\n\n");
-                            ui.label(name).on_hover_text(hover);
+                    });
+                    header.col(|ui| {
+                        ui.strong("Authors");
+                    });
+                })
+                .body(|mut body| {
+                    mods.iter().for_each(|&m| {
+                        let info = m.info.as_ref().ok();
+                        // `disabledMods` needs both
+                        let toggle_key = info
+                            .and_then(|info| info.mod_id.as_deref().zip(info.version.as_deref()))
+                            .ok_or_else(|| match &m.info {
+                                Err(e) => e.to_string(),
+                                Ok(_) => "modinfo.json has no mod id or version".to_string(),
+                            });
+                        let mut enabled = toggle_key.as_ref().map_or(true, |(mod_id, version)| {
+                            !is_mod_disabled(&disabled, mod_id, version)
                         });
-                        row.col(|ui| {
-                            let version = info.and_then(|info| info.version.as_deref());
-                            let newer =
-                                state
-                                    .active_mod_updates()
-                                    .zip(info)
-                                    .and_then(|(updates, info)| {
-                                        updates.newer_version(info.mod_id.as_deref()?, version?)
+                        body.row(row_height, |mut row| {
+                            row.col(|ui| {
+                                let reason = locked.clone().or(toggle_key.clone().err());
+                                let checkbox = ui.add_enabled(
+                                    reason.is_none(),
+                                    egui::Checkbox::without_text(&mut enabled),
+                                );
+                                if checkbox.changed()
+                                    && let Ok((mod_id, version)) = toggle_key
+                                {
+                                    actions.push(Action::SetModEnabled {
+                                        id: instance.id.clone(),
+                                        mod_id: mod_id.to_string(),
+                                        version: version.to_string(),
+                                        enabled,
                                     });
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                match (version, newer) {
-                                    (Some(version), Some(newer)) => {
-                                        let text = icon_text(icon::ARROW_CIRCLE_UP, version);
-                                        ui.label(
-                                            RichText::new(text).color(ui.visuals().hyperlink_color),
-                                        )
-                                        .on_hover_text(format!("update available: {newer}"));
+                                }
+                                hover_reason(checkbox, reason.as_deref());
+                            });
+                            row.col(|ui| {
+                                let name = match (&m.info, enabled) {
+                                    (Err(_), _) => {
+                                        RichText::new(icon_text(icon::WARNING, m.name()))
+                                            .color(ui.visuals().warn_fg_color)
                                     }
-                                    _ => {
-                                        ui.weak(version.unwrap_or(EMPTY_CELL));
+                                    (Ok(_), true) => RichText::new(m.name()),
+                                    (Ok(_), false) => RichText::new(m.name()).weak(),
+                                };
+                                let hover = [
+                                    info.and_then(|info| info.mod_id.as_deref()),
+                                    Some(m.file_name.as_str()),
+                                    info.and_then(|info| info.description.as_deref()),
+                                ]
+                                .into_iter()
+                                .flatten()
+                                .collect::<Vec<_>>()
+                                .join("\n\n");
+                                ui.label(name).on_hover_text(hover);
+                            });
+                            row.col(|ui| {
+                                let version = info.and_then(|info| info.version.as_deref());
+                                let newer = state.active_mod_updates().zip(info).and_then(
+                                    |(updates, info)| {
+                                        updates.newer_version(info.mod_id.as_deref()?, version?)
+                                    },
+                                );
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    match (version, newer) {
+                                        (Some(version), Some(newer)) => {
+                                            let text = icon_text(icon::ARROW_CIRCLE_UP, version);
+                                            ui.label(
+                                                RichText::new(text)
+                                                    .color(ui.visuals().hyperlink_color),
+                                            )
+                                            .on_hover_text(format!("update available: {newer}"));
+                                        }
+                                        _ => {
+                                            ui.weak(version.unwrap_or(EMPTY_CELL));
+                                        }
                                     }
+                                });
+                            });
+                            row.col(|ui| {
+                                let authors =
+                                    info.map(|info| info.authors.as_slice()).unwrap_or_default();
+                                if authors.is_empty() {
+                                    ui.weak(EMPTY_CELL);
+                                } else {
+                                    let label = egui::Label::new(authors.join(", "))
+                                        .truncate()
+                                        .show_tooltip_when_elided(false);
+                                    ui.add(label).on_hover_text(authors.join("\n"));
                                 }
                             });
                         });
-                        row.col(|ui| {
-                            let authors =
-                                info.map(|info| info.authors.as_slice()).unwrap_or_default();
-                            if authors.is_empty() {
-                                ui.weak(EMPTY_CELL);
-                            } else {
-                                let label = egui::Label::new(authors.join(", "))
-                                    .truncate()
-                                    .show_tooltip_when_elided(false);
-                                ui.add(label).on_hover_text(authors.join("\n"));
-                            }
-                        });
                     });
                 });
-            });
-    });
+        });
 }
 
 fn instance_details(
