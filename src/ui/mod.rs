@@ -44,7 +44,7 @@ const SETTINGS_MIN_SIZE: egui::Vec2 = egui::vec2(300.0, 200.0);
 const MODS_MIN_SIZE: egui::Vec2 = egui::vec2(400.0, 300.0);
 const MODDB_MIN_SIZE: egui::Vec2 = egui::vec2(510.0, 300.0);
 /// longer author lists are cut, all are shown on hover
-const AUTHORS_COLUMN_WIDTH: f32 = 130.0;
+const AUTHORS_COLUMN_WIDTH: f32 = 120.0;
 /// tables shrink to the space left by the card, the default of 200 would overlap it
 const TABLE_MIN_SCROLL_HEIGHT: f32 = 0.0;
 const TOOLBAR_FONT_SCALE: f32 = 1.2;
@@ -112,6 +112,7 @@ pub fn run(cwd: &Path) -> eframe::Result {
                 cache_max_age_days: CACHE_DEFAULT_MAX_AGE_DAYS,
                 mods_filter: String::new(),
                 moddb_tab: ModDbTab::default(),
+                window_min_size: WINDOW_MIN_SIZE.into(),
             }))
         }),
     )
@@ -175,6 +176,8 @@ struct RusticApp {
     cache_max_age_days: u64,
     mods_filter: String,
     moddb_tab: ModDbTab,
+    /// last minimum window size sent, it follows the layout
+    window_min_size: egui::Vec2,
 }
 
 impl RusticApp {
@@ -252,7 +255,18 @@ impl eframe::App for RusticApp {
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(ui.visuals().panel_fill))
             .show(ui, |ui| {
-                clamp_splits(self.layout.main_surface_mut());
+                let tree = self.layout.main_surface_mut();
+                clamp_splits(tree);
+                // the window cannot get smaller than the tab areas need
+                let chrome = ui.ctx().viewport_rect().size() - ui.max_rect().size();
+                let min_size = (min_node_size(tree, NodeIndex::root()) + chrome)
+                    .max(WINDOW_MIN_SIZE.into())
+                    .ceil();
+                if min_size != self.window_min_size {
+                    self.window_min_size = min_size;
+                    ui.ctx()
+                        .send_viewport_cmd(egui::ViewportCommand::MinInnerSize(min_size));
+                }
                 DockArea::new(&mut self.layout)
                     .style(dock_style(ui.style()))
                     .show_close_buttons(false)
@@ -308,8 +322,9 @@ fn tab_min_size(tab: &Tab) -> egui::Vec2 {
     }
 }
 
-/// Keeps every tab area at its [`tab_min_size`], after dragging a separator and when the
-/// window shrinks. Without enough room the space is shared by the minimum sizes.
+/// Keeps every tab area at its [`tab_min_size`] after dragging a separator. The window's
+/// minimum size follows the layout, should it still lack room the space is shared by the
+/// minimum sizes.
 fn clamp_splits(tree: &mut Tree<Tab>) {
     (0..tree.len()).map(NodeIndex).for_each(|index| {
         let left = min_node_size(tree, index.left());
@@ -330,11 +345,12 @@ fn clamp_splits(tree: &mut Tree<Tab>) {
         if range <= 0.0 || total <= 0.0 {
             return;
         }
+        let lowest = left_min / range;
+        // rounding can put it just below `lowest` when the range equals the total
+        let highest = (1.0 - right_min / range).max(lowest);
         split.fraction = match range < total {
             true => left_min / total,
-            false => split
-                .fraction
-                .clamp(left_min / range, 1.0 - right_min / range),
+            false => split.fraction.clamp(lowest, highest),
         };
     });
 }
@@ -1307,6 +1323,7 @@ fn instance_table(
                         }
                     });
                     row.col(|ui| {
+                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
                         instance_install_label(
                             ui,
                             instance.install_id.as_deref(),
@@ -2081,6 +2098,22 @@ mod tests {
         assert_eq!(clamped_fraction(0.5, 100.0), Some(shared));
         // before the first frame the rect is empty
         assert_eq!(clamped_fraction(0.95, 0.0), Some(0.95));
+    }
+
+    #[test]
+    fn split_at_exact_min_width_does_not_panic() {
+        // with 250 and 400 the upper bound rounded below the lower one
+        let (left, right) = (INSTALLS_MIN_SIZE, INSTANCES_MIN_SIZE);
+        let mut tree = Tree::new(vec![Tab::Installs]);
+        tree.split_right(NodeIndex::root(), 0.5, vec![Tab::Instances]);
+        let size = egui::vec2(left.x + right.x, INSTANCES_MIN_SIZE.y);
+        tree[NodeIndex::root()].set_rect(egui::Rect::from_min_size(egui::Pos2::ZERO, size));
+        clamp_splits(&mut tree);
+        let fraction = match &tree[NodeIndex::root()] {
+            Node::Horizontal(split) => Some(split.fraction),
+            _ => None,
+        };
+        assert_eq!(fraction, Some(left.x / size.x));
     }
 
     #[test]
