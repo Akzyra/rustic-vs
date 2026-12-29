@@ -1,4 +1,5 @@
 mod components;
+mod moddb;
 mod state;
 mod theme;
 
@@ -22,6 +23,7 @@ use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
 use egui_dock::{DockArea, DockState, Node, NodeIndex, TabViewer, Tree};
 use egui_extras::{Column, TableBuilder};
 use egui_phosphor::regular as icon;
+use moddb::{ModDbTab, moddb};
 use state::{
     Action, AppState, Fetch, InstallStage, InstallTask, InstanceDraft, NewsFeed,
     RUNNING_SCAN_INTERVAL, Tab, cmp_names, default_layout,
@@ -35,11 +37,14 @@ const APP_ICON_PNG: &[u8] = include_bytes!("../../assets/temp.png");
 const WINDOW_SIZE: [f32; 2] = [750.0, 500.0];
 const WINDOW_MIN_SIZE: [f32; 2] = [750.0, 500.0];
 /// smallest tab sizes, smaller tables and cards get clipped
+const DEFAULT_MIN_SIZE: egui::Vec2 = egui::vec2(250.0, 200.0);
 const INSTALLS_MIN_SIZE: egui::Vec2 = egui::vec2(250.0, 400.0);
-const INSTANCES_MIN_SIZE: egui::Vec2 = egui::vec2(450.0, 500.0);
-const MODS_MIN_SIZE: egui::Vec2 = egui::vec2(450.0, 300.0);
+const INSTANCES_MIN_SIZE: egui::Vec2 = egui::vec2(400.0, 400.0);
+const SETTINGS_MIN_SIZE: egui::Vec2 = egui::vec2(300.0, 200.0);
+const MODS_MIN_SIZE: egui::Vec2 = egui::vec2(400.0, 300.0);
+const MODDB_MIN_SIZE: egui::Vec2 = egui::vec2(510.0, 300.0);
 /// longer author lists are cut, all are shown on hover
-const AUTHORS_COLUMN_WIDTH: f32 = 150.0;
+const AUTHORS_COLUMN_WIDTH: f32 = 130.0;
 /// tables shrink to the space left by the card, the default of 200 would overlap it
 const TABLE_MIN_SCROLL_HEIGHT: f32 = 0.0;
 const TOOLBAR_FONT_SCALE: f32 = 1.2;
@@ -106,6 +111,7 @@ pub fn run(cwd: &Path) -> eframe::Result {
                 installs_tab: InstallsTab::default(),
                 cache_max_age_days: CACHE_DEFAULT_MAX_AGE_DAYS,
                 mods_filter: String::new(),
+                moddb_tab: ModDbTab::default(),
             }))
         }),
     )
@@ -168,6 +174,7 @@ struct RusticApp {
     /// input of "delete older than" in the settings tab
     cache_max_age_days: u64,
     mods_filter: String,
+    moddb_tab: ModDbTab,
 }
 
 impl RusticApp {
@@ -261,6 +268,7 @@ impl eframe::App for RusticApp {
                             installs_tab: &mut self.installs_tab,
                             cache_max_age_days: &mut self.cache_max_age_days,
                             mods_filter: &mut self.mods_filter,
+                            moddb_tab: &mut self.moddb_tab,
                         },
                     );
             });
@@ -294,8 +302,9 @@ fn tab_min_size(tab: &Tab) -> egui::Vec2 {
         Tab::Installs => INSTALLS_MIN_SIZE,
         Tab::Instances => INSTANCES_MIN_SIZE,
         Tab::Mods => MODS_MIN_SIZE,
-        // text and forms wrap or scroll
-        Tab::News | Tab::Settings => egui::Vec2::ZERO,
+        Tab::ModDb => MODDB_MIN_SIZE,
+        Tab::Settings => SETTINGS_MIN_SIZE,
+        _ => DEFAULT_MIN_SIZE,
     }
 }
 
@@ -381,6 +390,7 @@ struct Tabs<'a> {
     installs_tab: &'a mut InstallsTab,
     cache_max_age_days: &'a mut u64,
     mods_filter: &'a mut String,
+    moddb_tab: &'a mut ModDbTab,
 }
 
 impl TabViewer for Tabs<'_> {
@@ -403,6 +413,7 @@ impl TabViewer for Tabs<'_> {
                 ),
                 None => icon_text(icon::PUZZLE_PIECE, "Mods"),
             },
+            Tab::ModDb => icon_text(icon::STOREFRONT, "ModDB"),
             Tab::Installs => icon_text(
                 icon::CUBE,
                 &format!("Installs ({})", self.state.installs.len()),
@@ -417,6 +428,7 @@ impl TabViewer for Tabs<'_> {
         match tab {
             Tab::Instances => instances(ui, self.state, self.actions, self.instances_tab),
             Tab::Mods => mods(ui, self.state, self.actions, self.mods_filter),
+            Tab::ModDb => moddb(ui, self.state, self.actions, self.moddb_tab),
             Tab::Installs => installs(ui, self.state, self.actions, self.installs_tab),
             Tab::News => news(ui, self.state, self.actions, self.markdown),
             Tab::Settings => settings(ui, self.state, self.actions, self.cache_max_age_days),
@@ -428,7 +440,7 @@ impl TabViewer for Tabs<'_> {
     fn scroll_bars(&self, tab: &Tab) -> [bool; 2] {
         match tab {
             Tab::Settings => [false, true],
-            Tab::Instances | Tab::Mods | Tab::Installs | Tab::News => [false, false],
+            Tab::Instances | Tab::Mods | Tab::ModDb | Tab::Installs | Tab::News => [false, false],
         }
     }
 
@@ -1306,7 +1318,7 @@ fn instance_table(
                         ui.weak(instance.size.as_deref().unwrap_or(EMPTY_CELL));
                     });
                     row.col(|ui| {
-                        // square icon buttons
+                        // square icon button
                         ui.spacing_mut().button_padding.x = ui.spacing().button_padding.y;
                         open_button(
                             ui,
@@ -1316,14 +1328,6 @@ fn instance_table(
                             actions,
                         )
                         .on_hover_text("open folder");
-                        open_button(
-                            ui,
-                            icon::PUZZLE_PIECE,
-                            Some(&instance.mods_path()),
-                            IfMissing::Create,
-                            actions,
-                        )
-                        .on_hover_text("open mods folder");
                     });
                     if row.response().clicked() {
                         actions.push(Action::SelectInstance(instance.id.clone()));

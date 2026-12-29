@@ -5,7 +5,10 @@ use crate::core::running::GameMonitor;
 use crate::core::settings::{Settings, Theme, lenient, load_settings, or_default};
 use crate::core::utils::{get_folder_size, launch_game};
 use crate::vs::api::{Downloads, FeedEntry, load_news_feed, load_versions};
-use crate::vs::moddb::{ModSpec, install_information};
+use crate::vs::moddb::{
+    ModDbError, ModQuery, ModSpec, ModSummary, Tag, game_versions, install_information,
+    search_mods, tags,
+};
 use crate::vs::{DownloadStage, Progress, cache_dir, clear_cache, download_vs, unpack_vs};
 use egui_dock::DockState;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -25,6 +28,8 @@ pub enum Tab {
     Instances,
     /// mods of the active instance
     Mods,
+    /// browse the mods of the ModDB
+    ModDb,
     Installs,
     News,
     Settings,
@@ -52,6 +57,7 @@ pub fn cmp_names(a: &str, b: &str) -> std::cmp::Ordering {
 pub const TABS: &[Tab] = &[
     Tab::Instances,
     Tab::Mods,
+    Tab::ModDb,
     Tab::Installs,
     Tab::News,
     Tab::Settings,
@@ -195,6 +201,32 @@ fn is_newer(installed: &str, offered: &str) -> bool {
     }
 }
 
+/// Tags and game versions of the ModDB, for the browser filters.
+pub struct ModDbLists {
+    pub tags: Fetch<Vec<Tag>>,
+    /// oldest first
+    pub game_versions: Fetch<Vec<Tag>>,
+}
+
+impl ModDbLists {
+    fn is_loading(&self) -> bool {
+        self.tags.is_loading() || self.game_versions.is_loading()
+    }
+
+    fn has_failed(&self) -> bool {
+        matches!(self.tags, Fetch::Failed(_)) || matches!(self.game_versions, Fetch::Failed(_))
+    }
+}
+
+/// ModDB mod list for some game versions, other filters are applied by the UI.
+pub struct ModSearch {
+    /// version names, all mods if empty
+    pub game_versions: Vec<String>,
+    /// identifies this search, results of a new one replace the old
+    pub started: Instant,
+    pub result: Fetch<Vec<ModSummary>>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InstallStage {
     Verifying,
@@ -243,6 +275,10 @@ pub enum Action {
     LoadVersions,
     /// check the active instance's mods for updates again
     CheckModUpdates,
+    /// list the ModDB mods for these game versions, also loads missing filter lists
+    SearchModDb(Vec<String>),
+    /// load ModDB lists and mods again, the browser searches on its next frame
+    RefreshModDb,
     SetActiveInstance(String),
     SelectInstance(String),
     /// select an instance, scroll to its row and focus the Instances tab, active stays
@@ -306,6 +342,10 @@ pub struct AppState {
     pub install_task: Option<InstallTask>,
     /// update checks by instance id, kept when switching instances
     mod_updates: HashMap<String, ModUpdates>,
+    /// `None` until the ModDB tab is first shown
+    pub moddb_lists: Option<ModDbLists>,
+    /// `None` until the ModDB tab is first shown
+    pub mod_search: Option<ModSearch>,
     /// errors of user actions, newest last, cleared by the user
     pub errors: Vec<ErrorEntry>,
     /// formatted size of the download cache, `None` if it is missing
@@ -336,6 +376,8 @@ impl AppState {
             versions: Fetch::Loaded(Downloads::default()),
             install_task: None,
             mod_updates: HashMap::new(),
+            moddb_lists: None,
+            mod_search: None,
             errors: Vec::new(),
             cache_size: get_folder_size(&cache_dir()),
             selected_install: None,
@@ -393,6 +435,7 @@ impl AppState {
                 self.reload();
                 // checked again on the next poll
                 self.mod_updates.clear();
+                self.apply(Action::RefreshModDb);
                 self.apply(Action::LoadVersions);
             }
             Action::LoadNews => self.news = Fetch::spawn("news feed", load_news_feed()),
@@ -402,6 +445,11 @@ impl AppState {
                     // checked again on the next poll
                     self.mod_updates.remove(id);
                 }
+            }
+            Action::SearchModDb(versions) => self.search_moddb(versions),
+            Action::RefreshModDb => {
+                self.moddb_lists = None;
+                self.mod_search = None;
             }
             Action::SetActiveInstance(id) => self.settings.active_instance = Some(id),
             Action::SelectInstance(id) => self.selected_instance = Some(id),
@@ -497,6 +545,14 @@ impl AppState {
                 .mod_updates
                 .values()
                 .any(|updates| updates.result.is_loading())
+            || self
+                .moddb_lists
+                .as_ref()
+                .is_some_and(ModDbLists::is_loading)
+            || self
+                .mod_search
+                .as_ref()
+                .is_some_and(|search| search.result.is_loading())
     }
 
     /// An install task is downloading, unpacking or cleaning up.
@@ -510,6 +566,13 @@ impl AppState {
         self.news.poll();
         self.versions.poll();
         self.check_mod_updates();
+        if let Some(lists) = &mut self.moddb_lists {
+            lists.tags.poll();
+            lists.game_versions.poll();
+        }
+        if let Some(search) = &mut self.mod_search {
+            search.result.poll();
+        }
         if self
             .last_running_scan
             .is_none_or(|scan| scan.elapsed() >= RUNNING_SCAN_INTERVAL)
@@ -536,6 +599,25 @@ impl AppState {
         }
         self.installs = load_installs(&self.cwd);
         self.cache_size = get_folder_size(&cache_dir());
+    }
+
+    /// Starts a ModDB search, the old one is dropped. Filter lists load again if they failed.
+    fn search_moddb(&mut self, versions: Vec<String>) {
+        if self.moddb_lists.as_ref().is_none_or(ModDbLists::has_failed) {
+            self.moddb_lists = Some(ModDbLists {
+                tags: Fetch::spawn("moddb tags", tags()),
+                game_versions: Fetch::spawn("moddb game versions", game_versions()),
+            });
+        }
+        let query = ModQuery {
+            game_versions: versions.clone(),
+            ..ModQuery::default()
+        };
+        self.mod_search = Some(ModSearch {
+            game_versions: versions,
+            started: Instant::now(),
+            result: Fetch::spawn("moddb mods", async move { search_mods(&query).await }),
+        });
     }
 
     /// Update check of the active instance, `None` before it started.
@@ -597,7 +679,7 @@ impl AppState {
         } = key.clone();
         let result = Fetch::spawn("mod updates", async move {
             let infos = install_information(&specs, Some(&game_version)).await?;
-            Ok::<_, crate::vs::moddb::ModDbError>(
+            Ok::<_, ModDbError>(
                 infos
                     .into_iter()
                     .filter_map(|(id, info)| Some((id, info.recommended_upgrade?)))
@@ -852,6 +934,8 @@ mod tests {
             versions: Fetch::Loaded(Downloads::default()),
             install_task: None,
             mod_updates: HashMap::new(),
+            moddb_lists: None,
+            mod_search: None,
             errors: Vec::new(),
             cache_size: None,
             selected_install: None,
