@@ -1,6 +1,6 @@
 use super::state::Action;
 use crate::core::install::{Install, State};
-use eframe::egui::{self, AsIdSalt, Button, Color32, Response, RichText, Ui, Visuals};
+use eframe::egui::{self, AsIdSalt, Button, Color32, Label, Response, RichText, Ui, Visuals};
 use egui_phosphor::regular as icon;
 use std::path::Path;
 use std::time::Duration;
@@ -221,7 +221,9 @@ pub fn install_label(ui: &mut Ui, install: &Install, show_version: bool) -> Resp
     let (status, color) = install_status(ui.visuals(), &install.state);
     let version = game_version(install);
     let detail = version.map_or(status.to_string(), |version| format!("v{version}"));
-    let response = ui.colored_label(color, &install.id).on_hover_text(&detail);
+
+    let label = colored_label_net(color, &install.id);
+    let response = ui.add(label).on_hover_text(&detail);
     if show_version && version.is_some_and(|version| !install.id.contains(version)) {
         ui.small(detail);
     }
@@ -235,11 +237,22 @@ pub fn instance_install_label(ui: &mut Ui, install_id: Option<&str>, install: Op
             install_label(ui, install, true);
         }
         (Some(id), None) => {
-            ui.colored_label(ui.visuals().error_fg_color, id)
+            ui.add(colored_label_net(ui.visuals().error_fg_color, id))
                 .on_hover_text("install not found");
         }
         (None, None) => {
-            ui.label(RichText::new("no install set").italics().weak());
+            ui.add(label_net(RichText::new("<no install>").italics().weak()));
         }
     }
+}
+
+/// Label with show_tooltip_when_elided=false
+/// net = no elided tooltip
+pub fn label_net(text: impl Into<RichText>) -> Label {
+    Label::new(text.into()).show_tooltip_when_elided(false)
+}
+
+/// colored Label with show_tooltip_when_elided=false
+pub fn colored_label_net(color: impl Into<Color32>, text: impl Into<RichText>) -> Label {
+    Label::new(text.into().color(color)).show_tooltip_when_elided(false)
 }

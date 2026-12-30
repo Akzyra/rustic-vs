@@ -31,38 +31,40 @@ use state::{
 use std::path::Path;
 use std::time::Duration;
 
+/// window properties
 const WINDOW_TITLE: &str = "Rustic VS";
-/// window and taskbar icon, compiled into the binary
 const APP_ICON_PNG: &[u8] = include_bytes!("../../assets/temp.png");
 const WINDOW_SIZE: [f32; 2] = [750.0, 500.0];
 const WINDOW_MIN_SIZE: [f32; 2] = [750.0, 500.0];
-/// smallest tab sizes, smaller tables and cards get clipped
+/// tab properties
+const TAB_BAR_TOP_PADDING: i8 = 4;
+const TAB_EXTRA_HEIGHT: f32 = 6.0;
 const DEFAULT_MIN_SIZE: egui::Vec2 = egui::vec2(250.0, 200.0);
 const INSTALLS_MIN_SIZE: egui::Vec2 = egui::vec2(250.0, 400.0);
 const INSTANCES_MIN_SIZE: egui::Vec2 = egui::vec2(400.0, 400.0);
 const SETTINGS_MIN_SIZE: egui::Vec2 = egui::vec2(300.0, 200.0);
 const MODS_MIN_SIZE: egui::Vec2 = egui::vec2(400.0, 300.0);
 const MODDB_MIN_SIZE: egui::Vec2 = egui::vec2(510.0, 300.0);
-/// longer author lists are cut, all are shown on hover
+/// table properties
+const INSTALL_COLUMN_WIDTH: f32 = 130.0;
 const AUTHORS_COLUMN_WIDTH: f32 = 120.0;
-/// tables shrink to the space left by the card, the default of 200 would overlap it
 const TABLE_MIN_SCROLL_HEIGHT: f32 = 0.0;
+/// toolbar properties
 const TOOLBAR_FONT_SCALE: f32 = 1.2;
 const TOOLBAR_SPACING_SCALE: f32 = 1.3;
 const TOOLBAR_MARGIN: egui::Margin = egui::Margin::symmetric(8, 6);
-const TAB_BAR_TOP_PADDING: i8 = 4;
-const TAB_EXTRA_HEIGHT: f32 = 6.0;
+/// filter properties
 const FILTER_GAP: f32 = 16.0;
 const FILTER_CLEAR_SPACING: f32 = 2.0;
+/// details box properties
 const DETAILS_KEY_MIN_WIDTH: f32 = 60.0;
 const DETAILS_MARGIN: egui::Margin = egui::Margin::same(4);
-/// instances listed in install details before collapsing the rest
 const USED_BY_MAX_ROWS: usize = 4;
+/// other
 const LATEST_VERSION: &str = "latest";
 const NO_INSTALL: &str = "no install";
 const NEWS_DATE_FORMAT: &str = "%Y-%m-%d";
 const ERROR_TIME_FORMAT: &str = "%H:%M:%S";
-/// placeholder for missing table values
 const EMPTY_CELL: &str = "\u{2014}";
 const RAM_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
 const BACKGROUND_POLL_INTERVAL: Duration = Duration::from_millis(100);
@@ -97,7 +99,6 @@ pub fn run(cwd: &Path) -> eframe::Result {
 
             cc.egui_ctx.set_fonts(fonts);
             egui_extras::install_image_loaders(&cc.egui_ctx);
-            // keep only the GPU texture of loaded images, not the file and decoded pixels
             cc.egui_ctx
                 .options_mut(|options| options.reduce_texture_memory = true);
             theme::apply(&cc.egui_ctx, &state.settings.theme);
@@ -1291,7 +1292,8 @@ fn instance_table(
         .cell_layout(Layout::left_to_right(Align::Center))
         .column(Column::auto().resizable(false))
         .column(Column::remainder())
-        .columns(Column::auto().resizable(false), 4)
+        .column(Column::exact(INSTALL_COLUMN_WIDTH).clip(true))
+        .columns(Column::auto().resizable(false), 3)
         .header(row_height, |mut header| {
             ["", "Instance", "Install", "Mods", "Size", ""]
                 .into_iter()
