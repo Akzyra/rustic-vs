@@ -289,8 +289,14 @@ pub enum Action {
     SearchModDb(Vec<String>),
     /// load ModDB lists and mods again, the browser searches on its next frame
     RefreshModDb,
-    /// load the releases of a ModDB mod by its numeric id, again only if it failed
-    LoadModDetails(i64),
+    /// load the releases of a ModDB mod by its numeric id or modinfo id, again only if it failed
+    LoadModDetails(String),
+    /// open the release modal of a ModDB mod, owned by the app, loads its releases
+    PickRelease {
+        /// numeric id or modinfo id, see [`Action::LoadModDetails`]
+        lookup: String,
+        name: String,
+    },
     /// download a release into the instance's Mods, other archives of the mod are replaced
     DownloadMod {
         instance_id: String,
@@ -365,8 +371,9 @@ pub struct AppState {
     pub moddb_lists: Option<ModDbLists>,
     /// `None` until the ModDB tab is first shown
     pub mod_search: Option<ModSearch>,
-    /// releases by numeric ModDB id, loaded when a download is picked
-    pub mod_details: HashMap<i64, Fetch<ModDetails>>,
+    /// releases by the numeric id or modinfo id they were loaded with, loaded when a download
+    /// is picked
+    pub mod_details: HashMap<String, Fetch<ModDetails>>,
     /// running downloads by instance id and numeric ModDB id, removed when done
     pub mod_downloads: HashMap<(String, i64), ModDownload>,
     /// errors of user actions, newest last, cleared by the user
@@ -477,17 +484,20 @@ impl AppState {
                 self.mod_search = None;
                 self.mod_details.clear();
             }
-            Action::LoadModDetails(id) => {
+            Action::LoadModDetails(lookup) => {
                 if self
                     .mod_details
-                    .get(&id)
+                    .get(&lookup)
                     .is_none_or(|details| matches!(details, Fetch::Failed(_)))
                 {
-                    let details = async move { mod_details(&id.to_string()).await };
+                    let id = lookup.clone();
+                    let details = async move { mod_details(&id).await };
                     self.mod_details
-                        .insert(id, Fetch::spawn("mod details", details));
+                        .insert(lookup, Fetch::spawn("mod details", details));
                 }
             }
+            // the modal is owned by the app
+            Action::PickRelease { lookup, .. } => self.apply(Action::LoadModDetails(lookup)),
             Action::DownloadMod {
                 instance_id,
                 mod_id,

@@ -23,7 +23,7 @@ use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
 use egui_dock::{DockArea, DockState, Node, NodeIndex, TabViewer, Tree};
 use egui_extras::{Column, TableBuilder};
 use egui_phosphor::regular as icon;
-use moddb::{ModDbTab, moddb};
+use moddb::{ModDbTab, ReleasePicker, moddb, release_modal};
 use state::{
     Action, AppState, Fetch, InstallStage, InstallTask, InstanceDraft, NewsFeed,
     RUNNING_SCAN_INTERVAL, Tab, cmp_names, default_layout,
@@ -49,6 +49,8 @@ const MODDB_MIN_SIZE: egui::Vec2 = egui::vec2(510.0, 300.0);
 const INSTALL_COLUMN_WIDTH: f32 = 130.0;
 const AUTHORS_COLUMN_WIDTH: f32 = 120.0;
 const TABLE_MIN_SCROLL_HEIGHT: f32 = 0.0;
+const EMPTY_CELL: &str = "\u{2014}";
+const PICK_VERSION_HINT: &str = "click to change version";
 /// toolbar properties
 const TOOLBAR_FONT_SCALE: f32 = 1.2;
 const TOOLBAR_SPACING_SCALE: f32 = 1.3;
@@ -65,7 +67,6 @@ const LATEST_VERSION: &str = "latest";
 const NO_INSTALL: &str = "no install";
 const NEWS_DATE_FORMAT: &str = "%Y-%m-%d";
 const ERROR_TIME_FORMAT: &str = "%H:%M:%S";
-const EMPTY_CELL: &str = "\u{2014}";
 const RAM_REFRESH_INTERVAL: Duration = Duration::from_secs(1);
 const BACKGROUND_POLL_INTERVAL: Duration = Duration::from_millis(100);
 const CACHE_DEFAULT_MAX_AGE_DAYS: u64 = 30;
@@ -113,6 +114,7 @@ pub fn run(cwd: &Path) -> eframe::Result {
                 cache_max_age_days: CACHE_DEFAULT_MAX_AGE_DAYS,
                 mods_filter: String::new(),
                 moddb_tab: ModDbTab::default(),
+                release_picker: None,
                 window_min_size: WINDOW_MIN_SIZE.into(),
             }))
         }),
@@ -177,6 +179,8 @@ struct RusticApp {
     cache_max_age_days: u64,
     mods_filter: String,
     moddb_tab: ModDbTab,
+    /// release modal opened from the ModDB or the Mods tab
+    release_picker: Option<ReleasePicker>,
     /// last minimum window size sent, it follows the layout
     window_min_size: egui::Vec2,
 }
@@ -208,6 +212,10 @@ impl RusticApp {
                 if let Some(id) = self.state.create_instance(name, install_id) {
                     self.apply(ctx, Action::ShowInstance(id));
                 }
+            }
+            Action::PickRelease { lookup, name } => {
+                self.release_picker = Some(ReleasePicker::new(lookup.clone(), name.clone()));
+                self.state.apply(Action::PickRelease { lookup, name });
             }
             Action::ShowInstance(id) => {
                 let tab = &mut self.instances_tab;
@@ -287,6 +295,14 @@ impl eframe::App for RusticApp {
                         },
                     );
             });
+
+        let closed = self
+            .release_picker
+            .as_mut()
+            .is_some_and(|picker| release_modal(ui, &self.state, picker, &mut actions));
+        if closed {
+            self.release_picker = None;
+        }
 
         actions
             .into_iter()
@@ -1504,19 +1520,39 @@ fn mods(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action>, filter: &mut S
                                         updates.newer_version(info.mod_id.as_deref()?, version?)
                                     },
                                 );
+                                let mod_id = info.and_then(|info| info.mod_id.as_deref());
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    match (version, newer) {
-                                        (Some(version), Some(newer)) => {
-                                            let text = icon_text(icon::ARROW_CIRCLE_UP, version);
-                                            ui.label(
-                                                RichText::new(text)
-                                                    .color(ui.visuals().hyperlink_color),
-                                            )
-                                            .on_hover_text(format!("update available: {newer}"));
-                                        }
-                                        _ => {
-                                            ui.weak(version.unwrap_or(EMPTY_CELL));
-                                        }
+                                    let (text, hover) = match (version, newer) {
+                                        (Some(version), Some(newer)) => (
+                                            RichText::new(icon_text(
+                                                icon::ARROW_CIRCLE_UP,
+                                                version,
+                                            ))
+                                            .color(ui.visuals().hyperlink_color),
+                                            format!(
+                                                "update available: {newer}\n{PICK_VERSION_HINT}"
+                                            ),
+                                        ),
+                                        _ => (
+                                            RichText::new(version.unwrap_or(EMPTY_CELL)).weak(),
+                                            PICK_VERSION_HINT.to_string(),
+                                        ),
+                                    };
+                                    // without an id the ModDB cannot be asked
+                                    let Some(mod_id) = mod_id else {
+                                        ui.label(text);
+                                        return;
+                                    };
+                                    let label = egui::Label::new(text).sense(egui::Sense::click());
+                                    let response = ui
+                                        .add(label)
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                        .on_hover_text(hover);
+                                    if response.clicked() {
+                                        actions.push(Action::PickRelease {
+                                            lookup: mod_id.to_string(),
+                                            name: m.name().to_string(),
+                                        });
                                     }
                                 });
                             });

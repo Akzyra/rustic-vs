@@ -122,17 +122,25 @@ pub struct ModDbTab {
     visible_for: Option<(ModDbFilter, Instant)>,
     /// cards added to the grid so far
     shown: usize,
-    /// open release modal
-    picker: Option<ReleasePicker>,
 }
 
-/// Release choice for a download of one mod.
-struct ReleasePicker {
-    /// numeric ModDB id
-    mod_id: i64,
+/// Release choice for a download of one mod, see [`Action::PickRelease`].
+pub struct ReleasePicker {
+    /// numeric id or modinfo id the releases are loaded with
+    lookup: String,
     name: String,
     /// index into the releases, the suggestion once they are loaded
     selected: Option<usize>,
+}
+
+impl ReleasePicker {
+    pub fn new(lookup: String, name: String) -> Self {
+        Self {
+            lookup,
+            name,
+            selected: None,
+        }
+    }
 }
 
 pub fn moddb(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action>, tab: &mut ModDbTab) {
@@ -157,13 +165,6 @@ pub fn moddb(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action>, tab: &mut
         instance,
         game_version: state.install_of(instance).and_then(game_version),
     });
-    let closed = tab
-        .picker
-        .as_mut()
-        .is_some_and(|picker| release_modal(ui, state, target.as_ref(), picker, actions));
-    if closed {
-        tab.picker = None;
-    }
     filter_bar(ui, state, actions, tab, loaded.is_some());
     ui.add_space(CARD_GAP);
     match state.mod_search.as_ref().map(|search| &search.result) {
@@ -487,11 +488,9 @@ fn card_grid(
         });
     });
     if let Some(m) = picked {
-        actions.push(Action::LoadModDetails(m.id));
-        tab.picker = Some(ReleasePicker {
-            mod_id: m.id,
+        actions.push(Action::PickRelease {
+            lookup: m.id.to_string(),
             name: m.name.clone(),
-            selected: None,
         });
     }
     if more {
@@ -667,20 +666,24 @@ fn download_button(
         .clicked()
 }
 
-/// Releases of the picked mod, newest first, the suggested one is selected until another is
-/// picked. Releases not listed for the game version are dimmed. Returns that it closed.
-fn release_modal(
+/// Releases of the picked mod into the active instance, highest version first, the suggested
+/// one is selected until another is picked. Releases not listed for the game version are
+/// dimmed. Returns that it closed.
+pub fn release_modal(
     ui: &Ui,
     state: &AppState,
-    target: Option<&DownloadTarget>,
     picker: &mut ReleasePicker,
     actions: &mut Vec<Action>,
 ) -> bool {
     // the active instance was removed or changed to none
-    let Some(target) = target else {
+    let Some(instance) = state.active() else {
         return true;
     };
-    let details = match state.mod_details.get(&picker.mod_id) {
+    let target = DownloadTarget {
+        instance,
+        game_version: state.install_of(instance).and_then(game_version),
+    };
+    let details = match state.mod_details.get(&picker.lookup) {
         Some(Fetch::Loaded(details)) => Some(details),
         _ => None,
     };
@@ -704,7 +707,7 @@ fn release_modal(
             None => format!("into `{}`, it has no game version", target.instance.name),
         });
         ui.separator();
-        match state.mod_details.get(&picker.mod_id) {
+        match state.mod_details.get(&picker.lookup) {
             None | Some(Fetch::Loading(_)) => {
                 ui.spinner();
             }
@@ -714,7 +717,7 @@ fn release_modal(
                     .button(icon_text(icon::ARROWS_CLOCKWISE, "Retry"))
                     .clicked()
                 {
-                    actions.push(Action::LoadModDetails(picker.mod_id));
+                    actions.push(Action::LoadModDetails(picker.lookup.clone()));
                 }
             }
             Some(Fetch::Loaded(details)) if details.releases.is_empty() => {
@@ -740,12 +743,12 @@ fn release_modal(
     // again, a double click selects a release in the same frame
     let downloaded = details
         .zip(picker.selected)
-        .and_then(|(details, index)| details.releases.get(index))
+        .and_then(|(details, index)| Some((details.id, details.releases.get(index)?)))
         .filter(|_| download);
-    if let Some(release) = downloaded {
+    if let Some((mod_id, release)) = downloaded {
         actions.push(Action::DownloadMod {
             instance_id: target.instance.id.clone(),
-            mod_id: picker.mod_id,
+            mod_id,
             release: release.clone(),
         });
     }
