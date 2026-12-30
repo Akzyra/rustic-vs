@@ -6,8 +6,8 @@
 
 *.log
 
-icons/*
-!icons/reshot-tree.png
+/old
 
-instances/*
-!instances/mock*
+/installs
+/instances
+/rustic.json5
