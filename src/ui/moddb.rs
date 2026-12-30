@@ -4,14 +4,16 @@
 //! once. Name, side, tags and order are applied here, cards are added a page at a time while
 //! scrolling, and only visible cards load their images.
 
-use super::components::{icon_text, open_target};
-use super::state::{Action, AppState, Fetch, ModSearch};
+use super::components::{game_version, icon_text, open_target};
+use super::state::{Action, AppState, Fetch, ModDownload, ModSearch};
 use super::{FILTER_CLEAR_SPACING, FILTER_GAP, matches_filter};
-use crate::vs::moddb::{ModSide, ModSummary, Tag};
+use crate::core::instance::Instance;
+use crate::vs::moddb::{ModDetails, ModSide, ModSummary, ModType, Tag};
 use eframe::egui::{
-    self, Align, CornerRadius, FontId, Layout, Rect, RichText, Sense, Ui, UiBuilder, Vec2,
+    self, Align, CornerRadius, FontId, Id, Layout, Rect, RichText, Sense, Ui, UiBuilder, Vec2,
     text::LayoutJob,
 };
+use egui_extras::{Column, TableBuilder};
 use egui_phosphor::regular as icon;
 use std::collections::BTreeSet;
 use std::time::Instant;
@@ -33,6 +35,11 @@ const STATS_SPACING: f32 = 2.0;
 /// download button on the image, larger than the open button
 const DOWNLOAD_BUTTON_SIZE: f32 = 28.0;
 const DOWNLOAD_ICON_SCALE: f32 = 1.3;
+/// space around the spinner that replaces the download button
+const SPINNER_MARGIN: f32 = 5.0;
+const RELEASE_MODAL_WIDTH: f32 = 450.0;
+const RELEASE_LIST_HEIGHT: f32 = 320.0;
+const RELEASE_DATE_FORMAT: &str = "%Y-%m-%d";
 /// size of the placeholder icon of mods without a logo, relative to the card
 const NO_LOGO_ICON_FRACTION: f32 = 0.25;
 /// cards added each time the end of the list is reached
@@ -42,6 +49,8 @@ const LIST_COMBO_WIDTH: f32 = 100.0;
 const ORDER_COMBO_WIDTH: f32 = 90.0;
 const LIST_POPUP_HEIGHT: f32 = 320.0;
 const NAME_FIELD_WIDTH: f32 = 160.0;
+const TAGS_COMBO_ID: &str = "moddb_tags";
+const VERSIONS_COMBO_ID: &str = "moddb_versions";
 /// counts from here on are shortened, like `12.3k`
 const COMPACT_FROM: u64 = 10_000;
 const THOUSAND: f64 = 1_000.0;
@@ -113,6 +122,17 @@ pub struct ModDbTab {
     visible_for: Option<(ModDbFilter, Instant)>,
     /// cards added to the grid so far
     shown: usize,
+    /// open release modal
+    picker: Option<ReleasePicker>,
+}
+
+/// Release choice for a download of one mod.
+struct ReleasePicker {
+    /// numeric ModDB id
+    mod_id: i64,
+    name: String,
+    /// index into the releases, the suggestion once they are loaded
+    selected: Option<usize>,
 }
 
 pub fn moddb(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action>, tab: &mut ModDbTab) {
@@ -133,6 +153,17 @@ pub fn moddb(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action>, tab: &mut
         });
     // a new filter or result starts at the top again
     let reset = loaded.is_some_and(|(search, mods)| update_visible(tab, search, mods));
+    let target = state.active().map(|instance| DownloadTarget {
+        instance,
+        game_version: state.install_of(instance).and_then(game_version),
+    });
+    let closed = tab
+        .picker
+        .as_mut()
+        .is_some_and(|picker| release_modal(ui, state, target.as_ref(), picker, actions));
+    if closed {
+        tab.picker = None;
+    }
     filter_bar(ui, state, actions, tab, loaded.is_some());
     ui.add_space(CARD_GAP);
     match state.mod_search.as_ref().map(|search| &search.result) {
@@ -154,8 +185,17 @@ pub fn moddb(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action>, tab: &mut
                 false => "no mods match the filters",
             });
         }
-        Some(Fetch::Loaded(mods)) => card_grid(ui, actions, tab, mods, reset),
+        Some(Fetch::Loaded(mods)) => {
+            card_grid(ui, state, target.as_ref(), actions, tab, mods, reset);
+        }
     }
+}
+
+/// Active instance the download button installs into.
+struct DownloadTarget<'a> {
+    instance: &'a Instance,
+    /// `None` without a valid install, the newest release is suggested then
+    game_version: Option<&'a str>,
 }
 
 /// Filters and sorts the result again if the filter or search changed, returns that it did.
@@ -173,14 +213,16 @@ fn update_visible(tab: &mut ModDbTab, search: &ModSearch, mods: &[ModSummary]) -
     true
 }
 
-/// Indices of the mods that match `filter`, in its order.
+/// Indices of the mods that match `filter`, in its order. Tools and other types are left out,
+/// they cannot be installed into a Mods folder.
 fn visible_mods(mods: &[ModSummary], filter: &ModDbFilter) -> Vec<usize> {
     let name = filter.name.to_lowercase();
     let mut visible: Vec<usize> = mods
         .iter()
         .enumerate()
         .filter(|(_, m)| {
-            matches_filter(&m.name, &name)
+            m.kind == ModType::Mod
+                && matches_filter(&m.name, &name)
                 && filter.side.is_none_or(|side| m.side == side)
                 && filter.tags.iter().all(|tag| m.tags.contains(tag))
         })
@@ -251,7 +293,7 @@ fn filter_bar(
             choice_combo(ui, "moddb_side", SIDE_COMBO_WIDTH, SIDES, &mut filter.side);
             multi_select(
                 ui,
-                "moddb_tags",
+                TAGS_COMBO_ID,
                 ("Any tag", "tags"),
                 lists.map(|lists| &lists.tags),
                 |tags| tags.iter().map(|tag| tag.name.as_str()).collect(),
@@ -259,7 +301,7 @@ fn filter_bar(
             );
             multi_select(
                 ui,
-                "moddb_versions",
+                VERSIONS_COMBO_ID,
                 ("Any version", "versions"),
                 lists.map(|lists| &lists.game_versions),
                 // newest first
@@ -296,6 +338,14 @@ fn filter_bar(
                     .clicked()
                 {
                     filter.clear();
+                    // the click closes an open list, its picks would apply after the clear
+                    ui.data_mut(|data| {
+                        [TAGS_COMBO_ID, VERSIONS_COMBO_ID]
+                            .into_iter()
+                            .for_each(|id| {
+                                data.remove_temp::<BTreeSet<String>>(draft_id(id));
+                            });
+                    });
                 }
             });
         });
@@ -331,8 +381,14 @@ fn choice_combo<T: Copy + PartialEq>(
         });
 }
 
+/// Picks of an open [`multi_select`], applied when it closes.
+fn draft_id(id: &str) -> Id {
+    Id::unique(id).with("draft")
+}
+
 /// Combo box with a checkbox per name, stays open while picking.
 /// `labels` are the text without a selection and the plural for several.
+/// The picks apply when it closes, a game version change starts a new search.
 fn multi_select(
     ui: &mut Ui,
     id: &str,
@@ -341,12 +397,16 @@ fn multi_select(
     names: impl FnOnce(&[Tag]) -> Vec<&str>,
     selected: &mut BTreeSet<String>,
 ) {
-    let text = match selected.len() {
+    let draft_id = draft_id(id);
+    let draft: Option<BTreeSet<String>> = ui.data(|data| data.get_temp(draft_id));
+    let picking = draft.is_some();
+    let mut draft = draft.unwrap_or_else(|| selected.clone());
+    let text = match draft.len() {
         0 => none.to_string(),
-        1 => selected.iter().cloned().collect(),
+        1 => draft.iter().cloned().collect(),
         count => format!("{count} {plural}"),
     };
-    let response = egui::ComboBox::from_id_salt(id)
+    let combo = egui::ComboBox::from_id_salt(id)
         .width(LIST_COMBO_WIDTH)
         .height(LIST_POPUP_HEIGHT)
         .selected_text(text)
@@ -359,25 +419,32 @@ fn multi_select(
                 ui.colored_label(ui.visuals().error_fg_color, e);
             }
             Some(Fetch::Loaded(tags)) => names(tags).into_iter().for_each(|name| {
-                let mut checked = selected.contains(name);
+                let mut checked = draft.contains(name);
                 if ui.checkbox(&mut checked, name).changed() {
                     match checked {
-                        true => selected.insert(name.to_string()),
-                        false => selected.remove(name),
+                        true => draft.insert(name.to_string()),
+                        false => draft.remove(name),
                     };
                 }
             }),
-        })
-        .response;
-    if selected.len() > 1 {
-        let names: Vec<&str> = selected.iter().map(String::as_str).collect();
-        response.on_hover_text(names.join("\n"));
+        });
+    if draft.len() > 1 {
+        let names: Vec<&str> = draft.iter().map(String::as_str).collect();
+        combo.response.on_hover_text(names.join("\n"));
+    }
+    if combo.inner.is_some() {
+        ui.data_mut(|data| data.insert_temp(draft_id, draft));
+    } else if picking {
+        ui.data_mut(|data| data.remove_temp::<BTreeSet<String>>(draft_id));
+        *selected = draft;
     }
 }
 
 /// Square cards filling the width, more are added when the end is reached.
 fn card_grid(
     ui: &mut Ui,
+    state: &AppState,
+    target: Option<&DownloadTarget>,
     actions: &mut Vec<Action>,
     tab: &mut ModDbTab,
     mods: &[ModSummary],
@@ -400,6 +467,7 @@ fn card_grid(
     }
     ui.spacing_mut().item_spacing = Vec2::splat(CARD_GAP);
     let mut more = false;
+    let mut picked: Option<&ModSummary> = None;
     scroll.show_rows(ui, size, rows, |ui, range| {
         more = range.end >= rows && shown < tab.visible.len();
         range.for_each(|row| {
@@ -409,10 +477,23 @@ fn card_grid(
                     .iter()
                     .skip(row * columns)
                     .take(columns)
-                    .for_each(|&index| mod_card(ui, &mods[index], size, actions));
+                    .for_each(|&index| {
+                        let m = &mods[index];
+                        if mod_card(ui, state, target, m, size, actions) {
+                            picked = Some(m);
+                        }
+                    });
             });
         });
     });
+    if let Some(m) = picked {
+        actions.push(Action::LoadModDetails(m.id));
+        tab.picker = Some(ReleasePicker {
+            mod_id: m.id,
+            name: m.name.clone(),
+            selected: None,
+        });
+    }
     if more {
         tab.shown += PAGE_SIZE;
         ui.ctx().request_repaint();
@@ -421,10 +502,18 @@ fn card_grid(
 
 /// Logo as background, name, author, summary and stats on an overlay at the bottom.
 /// On hover buttons on the image open the mod page (top right) and download (bottom right).
-fn mod_card(ui: &mut Ui, m: &ModSummary, size: f32, actions: &mut Vec<Action>) {
+/// The download button also stays while it downloads. Returns that download was clicked.
+fn mod_card(
+    ui: &mut Ui,
+    state: &AppState,
+    target: Option<&DownloadTarget>,
+    m: &ModSummary,
+    size: f32,
+    actions: &mut Vec<Action>,
+) -> bool {
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
     if !ui.is_rect_visible(rect) {
-        return;
+        return false;
     }
     let visuals = ui.visuals();
     let radius = visuals.widgets.noninteractive.corner_radius;
@@ -484,8 +573,9 @@ fn mod_card(ui: &mut Ui, m: &ModSummary, size: f32, actions: &mut Vec<Action>) {
     ui.painter()
         .rect_stroke(rect, radius, border, egui::StrokeKind::Inside);
     // not the card response, the buttons cover it
-    if ui.rect_contains_pointer(rect) {
-        let image_rect = rect.with_max_y(overlay.top()).shrink(OVERLAY_MARGIN);
+    let hovered = ui.rect_contains_pointer(rect);
+    let image_rect = rect.with_max_y(overlay.top()).shrink(OVERLAY_MARGIN);
+    if hovered {
         let url = m.page_url();
         let mut top = ui.new_child(
             UiBuilder::new()
@@ -499,25 +589,244 @@ fn mod_card(ui: &mut Ui, m: &ModSummary, size: f32, actions: &mut Vec<Action>) {
         {
             open_target(url, actions);
         }
-        let mut bottom = ui.new_child(
-            UiBuilder::new()
-                .max_rect(image_rect)
-                .layout(Layout::bottom_up(Align::Max)),
-        );
-        let selection = bottom.visuals().selection;
-        let icon_size = egui::TextStyle::Body.resolve(bottom.style()).size * DOWNLOAD_ICON_SCALE;
-        let icon = RichText::new(icon::DOWNLOAD_SIMPLE)
-            .size(icon_size)
-            .color(selection.stroke.color);
-        // TODO: download the mod into the active instance
-        bottom
-            .add(
-                egui::Button::new(icon)
-                    .fill(selection.bg_fill)
-                    .min_size(Vec2::splat(DOWNLOAD_BUTTON_SIZE)),
-            )
-            .on_hover_text("download into the active instance, not implemented yet");
     }
+    let downloading =
+        target.and_then(|target| state.mod_downloads.get(&(target.instance.id.clone(), m.id)));
+    if !hovered && downloading.is_none() {
+        return false;
+    }
+    let mut bottom = ui.new_child(
+        UiBuilder::new()
+            .max_rect(image_rect)
+            .layout(Layout::bottom_up(Align::Max)),
+    );
+    download_button(&mut bottom, state, target, m, downloading)
+}
+
+/// Shows whether the mod is installed or has an update, a spinner while a download of it runs.
+/// Returns that it was clicked.
+fn download_button(
+    ui: &mut Ui,
+    state: &AppState,
+    target: Option<&DownloadTarget>,
+    m: &ModSummary,
+    downloading: Option<&ModDownload>,
+) -> bool {
+    let selection = ui.visuals().selection;
+    let size = Vec2::splat(DOWNLOAD_BUTTON_SIZE);
+    if let Some(download) = downloading {
+        let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+        let radius = ui.visuals().widgets.inactive.corner_radius;
+        ui.painter().rect_filled(rect, radius, selection.bg_fill);
+        egui::Spinner::new()
+            .color(selection.stroke.color)
+            .paint_at(ui, rect.shrink(SPINNER_MARGIN));
+        response.on_hover_text(format!("downloading {}", download.file_name));
+        return false;
+    }
+    // modinfo id and version of the installed copy
+    let installed = target.and_then(|target| {
+        target.instance.mods.iter().find_map(|installed| {
+            let info = installed.info.as_ref().ok()?;
+            let id = info.mod_id.as_deref()?;
+            m.mod_ids
+                .iter()
+                .any(|mod_id| mod_id.eq_ignore_ascii_case(id))
+                .then_some((id, info.version.as_deref()))
+        })
+    });
+    let update =
+        installed.and_then(|(id, version)| state.active_mod_updates()?.newer_version(id, version?));
+    let (glyph, hover) = match (target, installed, update) {
+        (None, ..) => (
+            icon::DOWNLOAD_SIMPLE,
+            "no active instance to download into".to_string(),
+        ),
+        (Some(_), _, Some(update)) => {
+            (icon::ARROW_CIRCLE_UP, format!("update available: {update}"))
+        }
+        (Some(_), Some((_, version)), None) => (
+            icon::CHECK,
+            format!("installed: {}", version.unwrap_or("unknown version")),
+        ),
+        (Some(target), None, None) => (
+            icon::DOWNLOAD_SIMPLE,
+            format!("download into `{}`", target.instance.name),
+        ),
+    };
+    let icon_size = egui::TextStyle::Body.resolve(ui.style()).size * DOWNLOAD_ICON_SCALE;
+    let text = RichText::new(glyph)
+        .size(icon_size)
+        .color(selection.stroke.color);
+    let button = egui::Button::new(text)
+        .fill(selection.bg_fill)
+        .min_size(size);
+    ui.add_enabled(target.is_some(), button)
+        .on_hover_text(&hover)
+        .on_disabled_hover_text(&hover)
+        .clicked()
+}
+
+/// Releases of the picked mod, newest first, the suggested one is selected until another is
+/// picked. Releases not listed for the game version are dimmed. Returns that it closed.
+fn release_modal(
+    ui: &Ui,
+    state: &AppState,
+    target: Option<&DownloadTarget>,
+    picker: &mut ReleasePicker,
+    actions: &mut Vec<Action>,
+) -> bool {
+    // the active instance was removed or changed to none
+    let Some(target) = target else {
+        return true;
+    };
+    let details = match state.mod_details.get(&picker.mod_id) {
+        Some(Fetch::Loaded(details)) => Some(details),
+        _ => None,
+    };
+    if picker.selected.is_none() {
+        picker.selected =
+            details.and_then(|details| details.suggested_release(target.game_version));
+    }
+    let release = details
+        .zip(picker.selected)
+        .and_then(|(details, index)| details.releases.get(index));
+    let mut download = false;
+    let mut cancel = false;
+    let modal = egui::Modal::new(Id::unique("moddb_releases")).show(ui.ctx(), |ui| {
+        ui.set_width(RELEASE_MODAL_WIDTH);
+        ui.heading(icon_text(icon::DOWNLOAD_SIMPLE, &picker.name));
+        ui.label(match target.game_version {
+            Some(game_version) => format!(
+                "into `{}`, game version {game_version}",
+                target.instance.name
+            ),
+            None => format!("into `{}`, it has no game version", target.instance.name),
+        });
+        ui.separator();
+        match state.mod_details.get(&picker.mod_id) {
+            None | Some(Fetch::Loading(_)) => {
+                ui.spinner();
+            }
+            Some(Fetch::Failed(e)) => {
+                ui.colored_label(ui.visuals().error_fg_color, e);
+                if ui
+                    .button(icon_text(icon::ARROWS_CLOCKWISE, "Retry"))
+                    .clicked()
+                {
+                    actions.push(Action::LoadModDetails(picker.mod_id));
+                }
+            }
+            Some(Fetch::Loaded(details)) if details.releases.is_empty() => {
+                ui.weak("no releases");
+            }
+            Some(Fetch::Loaded(details)) => {
+                download = release_table(ui, details, target.game_version, &mut picker.selected);
+            }
+        }
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                download |= ui
+                    .add_enabled(
+                        release.is_some(),
+                        egui::Button::new(icon_text(icon::DOWNLOAD_SIMPLE, "Download")),
+                    )
+                    .clicked();
+                cancel = ui.button("Cancel").clicked();
+            });
+        });
+    });
+    // again, a double click selects a release in the same frame
+    let downloaded = details
+        .zip(picker.selected)
+        .and_then(|(details, index)| details.releases.get(index))
+        .filter(|_| download);
+    if let Some(release) = downloaded {
+        actions.push(Action::DownloadMod {
+            instance_id: target.instance.id.clone(),
+            mod_id: picker.mod_id,
+            release: release.clone(),
+        });
+    }
+    downloaded.is_some() || cancel || modal.should_close()
+}
+
+/// Release rows, a click selects, a double click selects and returns true.
+fn release_table(
+    ui: &mut Ui,
+    details: &ModDetails,
+    game_version: Option<&str>,
+    selected: &mut Option<usize>,
+) -> bool {
+    let row_height = ui.spacing().interact_size.y;
+    let mut double_clicked = false;
+    // selectable labels take the click, rows would not get selected
+    ui.style_mut().interaction.selectable_labels = false;
+    TableBuilder::new(ui)
+        .striped(true)
+        .sense(Sense::click())
+        .max_scroll_height(RELEASE_LIST_HEIGHT)
+        .cell_layout(Layout::left_to_right(Align::Center))
+        .column(Column::auto().resizable(false))
+        .column(Column::remainder().clip(true))
+        .columns(Column::auto().resizable(false), 2)
+        .header(row_height, |mut header| {
+            ["Version", "Game versions", "Released", "Downloads"]
+                .into_iter()
+                .for_each(|title| {
+                    header.col(|ui| {
+                        ui.strong(title);
+                    });
+                });
+        })
+        .body(|mut body| {
+            details
+                .releases
+                .iter()
+                .enumerate()
+                .for_each(|(index, release)| {
+                    body.row(row_height, |mut row| {
+                        row.set_selected(*selected == Some(index));
+                        let listed = game_version.is_none_or(|gv| release.supports(gv));
+                        let cell = |text: String| match listed {
+                            true => RichText::new(text),
+                            false => RichText::new(text).weak(),
+                        };
+                        let version = release.version.as_deref().unwrap_or(&release.file_name);
+                        // listed oldest first
+                        let games = match release.game_versions.as_slice() {
+                            [] => "none".to_string(),
+                            [only] => only.clone(),
+                            [first, .., last] => format!("{first} – {last}"),
+                        };
+                        let created = release
+                            .created
+                            .map(|date| date.format(RELEASE_DATE_FORMAT).to_string())
+                            .unwrap_or_default();
+                        row.col(|ui| {
+                            ui.label(cell(version.to_string()))
+                                .on_hover_text(&release.file_name);
+                        });
+                        row.col(|ui| {
+                            ui.label(cell(games))
+                                .on_hover_text(release.game_versions.join(", "));
+                        });
+                        row.col(|ui| {
+                            ui.label(cell(created));
+                        });
+                        row.col(|ui| {
+                            ui.label(cell(compact_count(release.downloads)));
+                        });
+                        let response = row.response();
+                        if response.clicked() || response.double_clicked() {
+                            *selected = Some(index);
+                        }
+                        double_clicked |= response.double_clicked();
+                    });
+                });
+        });
+    double_clicked
 }
 
 /// Column inside the card overlay, content past its rect is cut off.
@@ -612,6 +921,14 @@ mod tests {
             mod_summary(2, "better ruins", ModSide::Server, &["Worldgen"], 900),
             mod_summary(3, "Map Utility", ModSide::Client, &["Utility"], 100),
         ]
+    }
+
+    #[test]
+    fn visible_mods_skip_tools() {
+        let mut mods = sample();
+        mods[1].kind = ModType::ExternalTool;
+        mods[2].kind = ModType::Other;
+        assert_eq!(visible_mods(&mods, &ModDbFilter::default()), [0]);
     }
 
     #[test]

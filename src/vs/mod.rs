@@ -45,7 +45,7 @@ pub enum DownloadError {
 }
 
 /// Suffix of an unfinished download, renamed to the archive name once complete.
-const PARTIAL_SUFFIX: &str = ".part";
+pub const PARTIAL_SUFFIX: &str = ".part";
 /// chunk size for downloading and hashing
 const BUFFER_SIZE: usize = 128 * 1024;
 

@@ -1,15 +1,18 @@
 use crate::core::client_settings::{ClientFile, ClientSettings, ClientSettingsError, ClientValues};
 use crate::core::install::{Install, Installs, load_installs};
 use crate::core::instance::{BROKEN_CONFIG_NAME, Instance, Instances, load_instances};
+use crate::core::mods::install_archive;
 use crate::core::running::GameMonitor;
 use crate::core::settings::{Settings, Theme, lenient, load_settings, or_default};
 use crate::core::utils::{get_folder_size, launch_game};
 use crate::vs::api::{Downloads, FeedEntry, load_news_feed, load_versions};
 use crate::vs::moddb::{
-    ModDbError, ModQuery, ModSpec, ModSummary, Tag, game_versions, install_information,
-    search_mods, tags,
+    ModDbError, ModDetails, ModQuery, ModSpec, ModSummary, Release, Tag, download_file,
+    game_versions, install_information, mod_details, search_mods, tags,
 };
-use crate::vs::{DownloadStage, Progress, cache_dir, clear_cache, download_vs, unpack_vs};
+use crate::vs::{
+    DownloadStage, PARTIAL_SUFFIX, Progress, cache_dir, clear_cache, download_vs, unpack_vs,
+};
 use egui_dock::DockState;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -227,6 +230,13 @@ pub struct ModSearch {
     pub result: Fetch<Vec<ModSummary>>,
 }
 
+/// Download of a ModDB release into an instance's Mods folder.
+pub struct ModDownload {
+    pub file_name: String,
+    /// installed archive
+    pub result: Fetch<PathBuf>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InstallStage {
     Verifying,
@@ -279,6 +289,15 @@ pub enum Action {
     SearchModDb(Vec<String>),
     /// load ModDB lists and mods again, the browser searches on its next frame
     RefreshModDb,
+    /// load the releases of a ModDB mod by its numeric id, again only if it failed
+    LoadModDetails(i64),
+    /// download a release into the instance's Mods, other archives of the mod are replaced
+    DownloadMod {
+        instance_id: String,
+        /// numeric ModDB id
+        mod_id: i64,
+        release: Release,
+    },
     SetActiveInstance(String),
     SelectInstance(String),
     /// select an instance, scroll to its row and focus the Instances tab, active stays
@@ -346,6 +365,10 @@ pub struct AppState {
     pub moddb_lists: Option<ModDbLists>,
     /// `None` until the ModDB tab is first shown
     pub mod_search: Option<ModSearch>,
+    /// releases by numeric ModDB id, loaded when a download is picked
+    pub mod_details: HashMap<i64, Fetch<ModDetails>>,
+    /// running downloads by instance id and numeric ModDB id, removed when done
+    pub mod_downloads: HashMap<(String, i64), ModDownload>,
     /// errors of user actions, newest last, cleared by the user
     pub errors: Vec<ErrorEntry>,
     /// formatted size of the download cache, `None` if it is missing
@@ -378,6 +401,8 @@ impl AppState {
             mod_updates: HashMap::new(),
             moddb_lists: None,
             mod_search: None,
+            mod_details: HashMap::new(),
+            mod_downloads: HashMap::new(),
             errors: Vec::new(),
             cache_size: get_folder_size(&cache_dir()),
             selected_install: None,
@@ -450,7 +475,24 @@ impl AppState {
             Action::RefreshModDb => {
                 self.moddb_lists = None;
                 self.mod_search = None;
+                self.mod_details.clear();
             }
+            Action::LoadModDetails(id) => {
+                if self
+                    .mod_details
+                    .get(&id)
+                    .is_none_or(|details| matches!(details, Fetch::Failed(_)))
+                {
+                    let details = async move { mod_details(&id.to_string()).await };
+                    self.mod_details
+                        .insert(id, Fetch::spawn("mod details", details));
+                }
+            }
+            Action::DownloadMod {
+                instance_id,
+                mod_id,
+                release,
+            } => self.download_mod(instance_id, mod_id, release),
             Action::SetActiveInstance(id) => self.settings.active_instance = Some(id),
             Action::SelectInstance(id) => self.selected_instance = Some(id),
             // the filter and the tab are owned by the app
@@ -553,6 +595,8 @@ impl AppState {
                 .mod_search
                 .as_ref()
                 .is_some_and(|search| search.result.is_loading())
+            || self.mod_details.values().any(Fetch::is_loading)
+            || !self.mod_downloads.is_empty()
     }
 
     /// An install task is downloading, unpacking or cleaning up.
@@ -573,6 +617,8 @@ impl AppState {
         if let Some(search) = &mut self.mod_search {
             search.result.poll();
         }
+        self.mod_details.values_mut().for_each(Fetch::poll);
+        self.poll_mod_downloads();
         if self
             .last_running_scan
             .is_none_or(|scan| scan.elapsed() >= RUNNING_SCAN_INTERVAL)
@@ -618,6 +664,63 @@ impl AppState {
             started: Instant::now(),
             result: Fetch::spawn("moddb mods", async move { search_mods(&query).await }),
         });
+    }
+
+    /// Downloads the release next to the instance's mods, then installs it from there.
+    /// The partial file is named by its file id, the mod list ignores it.
+    fn download_mod(&mut self, instance_id: String, mod_id: i64, release: Release) {
+        let Some(instance) = self.instances.get(&instance_id) else {
+            return;
+        };
+        let key = (instance_id, mod_id);
+        if self.mod_downloads.contains_key(&key) {
+            return;
+        }
+        let dir = instance.mods_path();
+        let file_name = release.file_name.clone();
+        let result = Fetch::spawn_blocking("download mod", move || -> Result<_, Box<dyn Error>> {
+            std::fs::create_dir_all(&dir)?;
+            let download = dir.join(format!("{}{PARTIAL_SUFFIX}", release.file_id));
+            let installed = download_file(&release.url, &download)
+                .map_err(Box::<dyn Error>::from)
+                .and_then(|()| Ok(install_archive(&download, &dir, &release.file_name)?));
+            if installed.is_err()
+                && download.exists()
+                && let Err(e) = std::fs::remove_file(&download)
+            {
+                log::warn!("removing {} failed: {e}", download.display());
+            }
+            installed
+        });
+        self.mod_downloads
+            .insert(key, ModDownload { file_name, result });
+    }
+
+    /// Reloads the mods of instances whose download ended, failures go to the status bar.
+    fn poll_mod_downloads(&mut self) {
+        self.mod_downloads
+            .values_mut()
+            .for_each(|download| download.result.poll());
+        let finished: Vec<_> = self
+            .mod_downloads
+            .extract_if(|_, download| !download.result.is_loading())
+            .collect();
+        finished
+            .into_iter()
+            .for_each(|((instance_id, _), download)| {
+                match download.result {
+                    Fetch::Loaded(path) => log::info!("installed {}", path.display()),
+                    Fetch::Failed(e) => self.report_error(format!(
+                        "installing {} into `{instance_id}` failed: {e}",
+                        download.file_name
+                    )),
+                    Fetch::Loading(_) => {}
+                }
+                // also after a failure, an old version may be removed already
+                if let Some(instance) = self.instances.get_mut(&instance_id) {
+                    instance.reload_mods();
+                }
+            });
     }
 
     /// Update check of the active instance, `None` before it started.
@@ -936,6 +1039,8 @@ mod tests {
             mod_updates: HashMap::new(),
             moddb_lists: None,
             mod_search: None,
+            mod_details: HashMap::new(),
+            mod_downloads: HashMap::new(),
             errors: Vec::new(),
             cache_size: None,
             selected_install: None,

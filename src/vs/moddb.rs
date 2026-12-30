@@ -10,6 +10,9 @@ use indexmap::IndexMap;
 use reqwest::Url;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
+use std::fs::File;
+use std::io::{self, BufWriter, Write};
+use std::path::Path;
 use thiserror::Error;
 
 const SITE_URL: &str = "https://mods.vintagestory.at";
@@ -37,6 +40,9 @@ pub enum ModDbError {
 
     #[error("api returned status {0}")]
     Status(String),
+
+    #[error("file operation failed: {0}")]
+    Io(#[from] std::io::Error),
 }
 
 /// Mod tag or game version, both share the format.
@@ -92,7 +98,7 @@ pub struct ModSummary {
     pub kind: ModType,
     #[serde(default)]
     pub logo: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "without_nulls")]
     pub tags: Vec<String>,
     pub downloads: u64,
     pub follows: u64,
@@ -105,7 +111,7 @@ pub struct ModSummary {
 
 impl ModSummary {
     pub fn page_url(&self) -> String {
-        page_url(self.id, self.url_alias.as_deref())
+        page_url(self.asset_id, self.url_alias.as_deref())
     }
 }
 
@@ -145,7 +151,7 @@ pub struct ModDetails {
         deserialize_with = "empty_as_none"
     )]
     pub trailer_video_url: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "without_nulls")]
     pub tags: Vec<String>,
     pub downloads: u64,
     pub follows: u64,
@@ -158,8 +164,8 @@ pub struct ModDetails {
     pub last_released: Option<DateTime<Utc>>,
     #[serde(rename = "lastmodified", default, deserialize_with = "date_or_none")]
     pub last_modified: Option<DateTime<Utc>>,
-    /// newest first
-    #[serde(default)]
+    /// highest mod version first, like the ModDB page, see [`releases_by_version`]
+    #[serde(default, deserialize_with = "releases_by_version")]
     pub releases: Vec<Release>,
     #[serde(default)]
     pub screenshots: Vec<Screenshot>,
@@ -167,15 +173,69 @@ pub struct ModDetails {
 
 impl ModDetails {
     pub fn page_url(&self) -> String {
-        page_url(self.id, self.url_alias.as_deref())
+        page_url(self.asset_id, self.url_alias.as_deref())
     }
 
-    /// Newest release that lists `game_version`.
-    pub fn latest_for(&self, game_version: &str) -> Option<&Release> {
+    /// Index of the release to suggest for `game_version`: the highest version that lists it,
+    /// then the highest for its minor version, then the highest. `None` without releases.
+    pub fn suggested_release(&self, game_version: Option<&str>) -> Option<usize> {
+        let newest = (!self.releases.is_empty()).then_some(0);
+        let Some(game_version) = game_version else {
+            return newest;
+        };
+        let minor = minor_version(game_version);
         self.releases
             .iter()
-            .find(|release| release.game_versions.iter().any(|v| v == game_version))
+            .position(|release| release.supports(game_version))
+            .or_else(|| {
+                self.releases.iter().position(|release| {
+                    minor.is_some()
+                        && release
+                            .game_versions
+                            .iter()
+                            .any(|version| minor_version(version) == minor)
+                })
+            })
+            .or(newest)
     }
+}
+
+impl Release {
+    /// Lists `game_version` as compatible.
+    pub fn supports(&self, game_version: &str) -> bool {
+        self.game_versions
+            .iter()
+            .any(|version| version == game_version)
+    }
+}
+
+/// Releases by mod version, highest first. Authors upload fixes for older versions later,
+/// so the upload order of the API is not the version order. Versions that do not parse go
+/// last, in upload order.
+fn releases_by_version<'de, D>(deserializer: D) -> Result<Vec<Release>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let mut releases = Vec::<Release>::deserialize(deserializer)?;
+    releases.sort_by_cached_key(|release| {
+        std::cmp::Reverse(release.version.as_deref().and_then(mod_version))
+    });
+    Ok(releases)
+}
+
+/// Semver of a mod version, also with a `v` prefix or only major and minor like `1.2`.
+fn mod_version(version: &str) -> Option<semver::Version> {
+    let version = version.trim().trim_start_matches(['v', 'V']);
+    semver::Version::parse(version)
+        .or_else(|_| semver::Version::parse(&format!("{version}.0")))
+        .ok()
+}
+
+/// Major and minor of a semver game version, like `1.22` of `1.22.8`.
+fn minor_version(version: &str) -> Option<(u64, u64)> {
+    semver::Version::parse(version)
+        .ok()
+        .map(|version| (version.major, version.minor))
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -194,7 +254,7 @@ pub struct Release {
     pub mod_id: Option<String>,
     #[serde(rename = "modversion", default)]
     pub version: Option<String>,
-    #[serde(rename = "tags", default)]
+    #[serde(rename = "tags", default, deserialize_with = "without_nulls")]
     pub game_versions: Vec<String>,
     pub downloads: u64,
     #[serde(default, deserialize_with = "date_or_none")]
@@ -370,9 +430,9 @@ impl InstallInfo {
     }
 }
 
-fn page_url(id: i64, url_alias: Option<&str>) -> String {
+fn page_url(asset_id: i64, url_alias: Option<&str>) -> String {
     url_alias.map_or_else(
-        || format!("{SITE_URL}/show/mod/{id}"),
+        || format!("{SITE_URL}/show/mod/{asset_id}"),
         |alias| format!("{SITE_URL}/{alias}"),
     )
 }
@@ -392,6 +452,18 @@ where
     Ok(Option::<String>::deserialize(deserializer)?
         .and_then(|text| NaiveDateTime::parse_from_str(&text, DATE_FORMAT).ok())
         .map(|date| date.and_utc()))
+}
+
+/// List of names, the API sometimes has `null` items, like the tags of a mod.
+fn without_nulls<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(Option::<Vec<Option<String>>>::deserialize(deserializer)?
+        .into_iter()
+        .flatten()
+        .flatten()
+        .collect())
 }
 
 fn empty_as_none<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
@@ -495,6 +567,19 @@ pub async fn install_information(
     Ok(serde_json::from_slice::<Body>(&bytes)?.data)
 }
 
+/// Downloads `url` to `path`, blocking, run it off the UI thread.
+pub fn download_file(url: &str, path: &Path) -> Result<(), ModDbError> {
+    log::info!("downloading {url} to {}", path.display());
+    let client = reqwest::blocking::Client::builder()
+        .user_agent(crate::USER_AGENT)
+        .build()?;
+    let mut response = client.get(url).send()?.error_for_status()?;
+    let mut file = BufWriter::new(File::create(path)?);
+    io::copy(&mut response, &mut file)?;
+    file.flush()?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -505,6 +590,18 @@ mod tests {
         "trendingpoints":-1,"comments":217,"name":"Still Useful Stuff","summary":"x",
         "modidstrs":["usefulstuff17"],"author":"Stahl","urlalias":null,"side":"both",
         "type":"externaltool","logo":null,"tags":["Technology"],"lastreleased":"2026-11-13 15:58:28"}"#;
+
+    const DETAILS_JSON: &str = r#"{"modid":890,"assetid":4405,"name":"Carry On","text":"<p>x</p>","author":"a",
+        "urlalias":"carryon","logofile":null,"homepageurl":"","sourcecodeurl":"https://src",
+        "downloads":1,"follows":2,"trendingpoints":0,"comments":3,"side":"both","type":"mod",
+        "created":"2022-10-22 01:30:37","lastreleased":null,"tags":["QoL",null],"screenshots":[],
+        "releases":[
+            {"releaseid":2,"mainfile":"https://mods.vintagestory.at/download/2/b.zip",
+             "filename":"b.zip","fileid":2,"downloads":1,"tags":["1.22.0"],
+             "modidstr":"carryon","modversion":"2.0.0","created":"2026-12-28 10:19:14"},
+            {"releaseid":1,"mainfile":"https://mods.vintagestory.at/download/1/a.zip",
+             "filename":"a.zip","fileid":1,"downloads":1,"tags":["1.21.6","1.22.0"],
+             "modidstr":null,"modversion":null,"created":"2026-01-01 00:00:00"}]}"#;
 
     #[test]
     fn summary_handles_nulls_and_dates() -> TestResult {
@@ -520,7 +617,7 @@ mod tests {
                 .as_deref(),
             Some("2026-11-13T15:58:28+00:00")
         );
-        assert_eq!(summary.page_url(), format!("{SITE_URL}/show/mod/854"));
+        assert_eq!(summary.page_url(), format!("{SITE_URL}/show/mod/4208"));
         Ok(())
     }
 
@@ -552,25 +649,45 @@ mod tests {
 
     #[test]
     fn details_drop_empty_urls_and_pick_release() -> TestResult {
-        let details: ModDetails = serde_json::from_str(
-            r#"{"modid":890,"assetid":4405,"name":"Carry On","text":"<p>x</p>","author":"a",
-            "urlalias":"carryon","logofile":null,"homepageurl":"","sourcecodeurl":"https://src",
-            "downloads":1,"follows":2,"trendingpoints":0,"comments":3,"side":"both","type":"mod",
-            "created":"2022-10-22 01:30:37","lastreleased":null,"tags":[],"screenshots":[],
-            "releases":[
-                {"releaseid":2,"mainfile":"https://mods.vintagestory.at/download/2/b.zip",
-                 "filename":"b.zip","fileid":2,"downloads":1,"tags":["1.22.0"],
-                 "modidstr":"carryon","modversion":"2.0.0","created":"2026-12-28 10:19:14"},
-                {"releaseid":1,"mainfile":"https://mods.vintagestory.at/download/1/a.zip",
-                 "filename":"a.zip","fileid":1,"downloads":1,"tags":["1.21.6","1.22.0"],
-                 "modidstr":null,"modversion":null,"created":"2026-01-01 00:00:00"}]}"#,
-        )?;
+        let details: ModDetails = serde_json::from_str(DETAILS_JSON)?;
         assert_eq!(details.homepage_url, None);
+        assert_eq!(details.tags, ["QoL"]);
         assert_eq!(details.source_code_url.as_deref(), Some("https://src"));
         assert_eq!(details.page_url(), format!("{SITE_URL}/carryon"));
-        assert_eq!(details.latest_for("1.22.0").map(|r| r.id), Some(2));
-        assert_eq!(details.latest_for("1.21.6").map(|r| r.id), Some(1));
-        assert_eq!(details.latest_for("1.0.0"), None);
+        let suggested = |gv: Option<&str>| {
+            details
+                .suggested_release(gv)
+                .map(|index| details.releases[index].id)
+        };
+        assert_eq!(suggested(Some("1.22.0")), Some(2));
+        assert_eq!(suggested(Some("1.21.6")), Some(1));
+        // same minor version, then the newest
+        assert_eq!(suggested(Some("1.21.9")), Some(1));
+        assert_eq!(suggested(Some("1.0.0")), Some(2));
+        assert_eq!(suggested(None), Some(2));
+        assert!(details.releases[1].supports("1.21.6"));
+        Ok(())
+    }
+
+    #[test]
+    fn releases_sort_by_mod_version() -> TestResult {
+        let release = |id: i64, version: Option<&str>| {
+            serde_json::json!({"releaseid": id, "mainfile": "", "filename": "", "fileid": id,
+                "downloads": 0, "modversion": version})
+        };
+        // upload order: a fix for 1.x after 2.0.0
+        let releases = serde_json::json!([
+            release(1, Some("1.4.1")),
+            release(2, Some("2.0.0")),
+            release(3, None),
+            release(4, Some("v2.0.0-rc.1")),
+            release(5, Some("1.10")),
+        ]);
+        let mut body = DETAILS_JSON.parse::<serde_json::Value>()?;
+        body["releases"] = releases;
+        let details: ModDetails = serde_json::from_value(body)?;
+        let ids: Vec<i64> = details.releases.iter().map(|release| release.id).collect();
+        assert_eq!(ids, [2, 4, 5, 1, 3]);
         Ok(())
     }
 

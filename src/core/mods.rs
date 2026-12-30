@@ -2,7 +2,7 @@ use serde_json::{Map, Value};
 use std::{
     fs,
     io::{self, Read},
-    path::Path,
+    path::{Path, PathBuf},
 };
 use thiserror::Error;
 use zip::ZipArchive;
@@ -49,6 +49,12 @@ pub enum ModError {
 
     #[error("failed parsing {MODINFO_NAME}: {0}")]
     Parse(String),
+
+    #[error("not a zip file name: `{0}`")]
+    FileName(String),
+
+    #[error("installed, but removing the old {0} failed: {1}")]
+    Replace(String, String),
 }
 
 impl From<io::Error> for ModError {
@@ -185,6 +191,41 @@ pub fn load_mods(dir: &Path) -> io::Result<Vec<Mod>> {
     Ok(mods)
 }
 
+/// Moves the downloaded `archive` into `dir` as `file_name` once its modinfo reads, then
+/// deletes the other archives with the same mod id. Folder mods are kept.
+pub fn install_archive(archive: &Path, dir: &Path, file_name: &str) -> Result<PathBuf, ModError> {
+    // only the name, a path in it cannot leave `dir`
+    let target = Path::new(file_name)
+        .file_name()
+        .map(|name| dir.join(name))
+        .filter(|target| ModKind::of(target) == Some(ModKind::Archive))
+        .ok_or_else(|| ModError::FileName(file_name.to_string()))?;
+    let info = read_archive(archive)?;
+    let same_id = |m: &Mod| {
+        m.kind == ModKind::Archive
+            && m.info
+                .as_ref()
+                .ok()
+                .and_then(|other| other.mod_id.as_deref())
+                .zip(info.mod_id.as_deref())
+                .is_some_and(|(other, id)| other.eq_ignore_ascii_case(id))
+    };
+    let replaced: Vec<PathBuf> = load_mods(dir)?
+        .iter()
+        .filter(|m| same_id(m))
+        .map(|m| dir.join(&m.file_name))
+        .filter(|path| *path != target)
+        .collect();
+    fs::rename(archive, &target)?;
+    replaced.iter().try_for_each(|path| {
+        fs::remove_file(path).map_err(|e| {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            ModError::Replace(name.into_owned(), e.to_string())
+        })
+    })?;
+    Ok(target)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -193,6 +234,57 @@ mod tests {
     use zip::write::SimpleFileOptions;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    fn write_mod(path: &Path, modinfo: &str) -> TestResult {
+        let mut zip = ZipWriter::new(fs::File::create(path)?);
+        zip.start_file(MODINFO_NAME, SimpleFileOptions::default())?;
+        zip.write_all(modinfo.as_bytes())?;
+        zip.finish()?;
+        Ok(())
+    }
+
+    #[test]
+    fn install_archive_replaces_same_id() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        write_mod(
+            &dir.path().join("foo-1.zip"),
+            "{ modid: 'Foo', version: '1' }",
+        )?;
+        write_mod(&dir.path().join("bar.zip"), "{ modid: 'bar' }")?;
+        fs::create_dir(dir.path().join("foo-dev"))?;
+        fs::write(
+            dir.path().join("foo-dev").join(MODINFO_NAME),
+            "{ modid: 'foo' }",
+        )?;
+        let download = dir.path().join("7.part");
+        write_mod(&download, "{ modid: 'foo', version: '2' }")?;
+
+        let installed = install_archive(&download, dir.path(), "../foo-2.zip")?;
+        assert_eq!(installed, dir.path().join("foo-2.zip"));
+        let names: Vec<_> = load_mods(dir.path())?
+            .into_iter()
+            .map(|m| m.file_name)
+            .collect();
+        assert_eq!(names, ["bar.zip", "foo-2.zip", "foo-dev"]);
+        Ok(())
+    }
+
+    #[test]
+    fn install_archive_refuses_broken_downloads() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let download = dir.path().join("7.part");
+        fs::write(&download, "not a zip")?;
+        assert!(matches!(
+            install_archive(&download, dir.path(), "foo.zip"),
+            Err(ModError::Read(_))
+        ));
+        assert!(matches!(
+            install_archive(&download, dir.path(), "foo.dll"),
+            Err(ModError::FileName(_))
+        ));
+        assert!(!dir.path().join("foo.zip").exists());
+        Ok(())
+    }
 
     #[test]
     fn parse_mixed_case_json5() -> Result<(), ModError> {
