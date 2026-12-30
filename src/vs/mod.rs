@@ -48,6 +48,33 @@ pub enum DownloadError {
 pub const PARTIAL_SUFFIX: &str = ".part";
 /// chunk size for downloading and hashing
 const BUFFER_SIZE: usize = 128 * 1024;
+/// Windows installer, an Inno Setup exe
+const INNO_EXTENSION: &str = ".exe";
+/// Linux and macOS game archive
+const TAR_GZ_EXTENSION: &str = ".tar.gz";
+/// the version is the last part of names like `vs_client_linux-x64_1.21.5.tar.gz`
+const VERSION_SEPARATOR: char = '_';
+
+/// File name without its extension, `None` unless it is an installer or game archive.
+fn archive_stem(path: &Path) -> Option<&str> {
+    let file_name = path.file_name()?.to_str()?;
+    [INNO_EXTENSION, TAR_GZ_EXTENSION]
+        .into_iter()
+        .find_map(|extension| file_name.strip_suffix(extension))
+}
+
+/// The file is an installer or game archive [`unpack_vs`] handles.
+pub fn is_archive(path: &Path) -> bool {
+    archive_stem(path).is_some()
+}
+
+/// Game version in the name of an installer or game archive.
+pub fn archive_version(path: &Path) -> Option<&str> {
+    archive_stem(path)?
+        .rsplit(VERSION_SEPARATOR)
+        .next()
+        .filter(|version| version.starts_with(|c: char| c.is_ascii_digit()))
+}
 
 /// Folder of downloaded archives, stable per user as long as the temp env vars are.
 pub fn cache_dir() -> PathBuf {
@@ -122,9 +149,9 @@ where
         )));
     };
 
-    if file_name.ends_with(".exe") {
+    if file_name.ends_with(INNO_EXTENSION) {
         inno::unpack_inno(archive_path, out_path, cancel, on_progress)
-    } else if file_name.ends_with(".tar.gz") {
+    } else if file_name.ends_with(TAR_GZ_EXTENSION) {
         tar::unpack_tar(archive_path, out_path, cancel, on_progress)
     } else {
         Err(UnpackError::UnsupportedFile(format!(
@@ -353,6 +380,20 @@ mod tests {
             |_| {},
         );
         assert!(matches!(result, Err(UnpackError::UnsupportedFile(_))));
+    }
+
+    #[test]
+    fn version_from_archive_name() {
+        let version = |name: &'static str| archive_version(Path::new(name));
+        assert_eq!(version("vs_install_win-x64_1.21.5.exe"), Some("1.21.5"));
+        assert_eq!(
+            version("vs_client_linux-x64_1.22.0-rc.1.tar.gz"),
+            Some("1.22.0-rc.1")
+        );
+        assert_eq!(version("vintagestory.tar.gz"), None);
+        assert_eq!(version("vs_install_1.21.5.zip"), None);
+        assert!(is_archive(Path::new("setup.exe")));
+        assert!(!is_archive(Path::new("vs_1.21.5.tar")));
     }
 
     #[test]

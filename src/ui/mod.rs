@@ -12,6 +12,7 @@ use crate::core::instance::{BROKEN_CONFIG_NAME, Instance};
 use crate::core::mods::Mod;
 use crate::core::settings::THEMES;
 use crate::core::utils::{ensure_data_dirs, format_size};
+use crate::vs::{archive_version, is_archive};
 use components::{
     IfMissing, danger_button, delete_button, elide_start, game_version, icon_text, install_label,
     install_status, instance_install_label, open_button, open_target, path_link, play_button,
@@ -28,7 +29,7 @@ use state::{
     Action, AppState, Fetch, InstallStage, InstallTask, InstanceDraft, NewsFeed,
     RUNNING_SCAN_INTERVAL, Tab, cmp_names, default_layout,
 };
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// window properties
@@ -66,6 +67,10 @@ const DETAILS_MARGIN: egui::Margin = egui::Margin::same(4);
 const USED_BY_MAX_ROWS: usize = 4;
 /// other
 const LATEST_VERSION: &str = "latest";
+const DROP_HINT: &str = "Drop to add an install";
+const DROP_UNSUPPORTED: &str = "only .exe installers and .tar.gz archives";
+const DROP_BUSY: &str = "an install is running";
+const DROP_OVERLAY_OPACITY: f32 = 0.85;
 const NO_INSTALL: &str = "no install";
 const NEWS_DATE_FORMAT: &str = "%Y-%m-%d";
 const ERROR_TIME_FORMAT: &str = "%H:%M:%S";
@@ -774,6 +779,8 @@ struct AddInstallDraft {
     show_unstable: bool,
     /// download was started from this form
     started: bool,
+    /// dropped installer or game archive, unpacked instead of a download
+    archive: Option<PathBuf>,
 }
 
 impl Default for AddInstallDraft {
@@ -784,21 +791,85 @@ impl Default for AddInstallDraft {
             version: None,
             show_unstable: false,
             started: false,
+            archive: None,
         }
     }
 }
 
 fn installs(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action>, tab: &mut InstallsTab) {
-    let draft = match &mut tab.view {
-        InstallsView::Add(draft) => draft,
-        InstallsView::List => {
-            install_list(ui, state, actions, tab);
-            return;
+    let rect = ui.max_rect();
+    // the cursor position is not reported while dragging, any drop on the shown tab counts
+    let (hovered, dropped) = ui.input(|i| {
+        (
+            i.raw.hovered_files.first().map(|file| file.path.clone()),
+            i.raw
+                .dropped_files
+                .first()
+                .map(|file| file.path().to_path_buf()),
+        )
+    });
+    if let Some(dropped) = dropped {
+        match drop_refusal(state, Some(&dropped)) {
+            None => {
+                tab.view = InstallsView::Add(AddInstallDraft {
+                    archive: Some(dropped),
+                    ..Default::default()
+                });
+            }
+            Some(refusal) => actions.push(Action::ReportError(format!(
+                "dropped {} refused: {refusal}",
+                dropped.display()
+            ))),
         }
-    };
-    if add_install_form(ui, state, actions, draft) {
-        tab.view = InstallsView::List;
     }
+
+    match &mut tab.view {
+        InstallsView::List => install_list(ui, state, actions, tab),
+        InstallsView::Add(draft) => {
+            if add_install_form(ui, state, actions, draft) {
+                tab.view = InstallsView::List;
+            }
+        }
+    }
+
+    if let Some(hovered) = hovered {
+        drop_overlay(ui, rect, drop_refusal(state, hovered.as_deref()));
+    }
+}
+
+/// Why a file cannot be dropped on the installs tab, `None` if it is unpacked.
+fn drop_refusal(state: &AppState, path: Option<&Path>) -> Option<&'static str> {
+    if state.is_installing() {
+        Some(DROP_BUSY)
+    } else if !path.is_some_and(is_archive) {
+        Some(DROP_UNSUPPORTED)
+    } else {
+        None
+    }
+}
+
+/// Covers the tab while files are dragged over the window.
+fn drop_overlay(ui: &Ui, rect: egui::Rect, refusal: Option<&str>) {
+    let visuals = ui.visuals();
+    let (text, color) = match refusal {
+        Some(refusal) => (refusal, visuals.warn_fg_color),
+        None => (DROP_HINT, visuals.strong_text_color()),
+    };
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(
+        rect,
+        0.0,
+        visuals
+            .extreme_bg_color
+            .gamma_multiply(DROP_OVERLAY_OPACITY),
+    );
+    painter.text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        icon_text(icon::PACKAGE, text),
+        egui::TextStyle::Heading.resolve(ui.style()),
+        color,
+    );
 }
 
 /// Case-insensitive name filter of the tables, `filter` is lowercase.
@@ -851,8 +922,13 @@ fn add_install_form(
         _ => None,
     };
     let version = draft.version.clone().or_else(|| latest.clone());
+    // an archive is named after the version in its file name
+    let name_version = match &draft.archive {
+        Some(archive) => archive_version(archive).map(String::from),
+        None => version.clone(),
+    };
     if draft.auto_id
-        && let Some(version) = &version
+        && let Some(version) = &name_version
     {
         draft.id.clone_from(version);
     }
@@ -885,21 +961,34 @@ fn add_install_form(
     form_warning(ui, id_error.filter(|_| !running));
     ui.horizontal(|ui| {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let can_download =
-                !running && !draft.id.trim().is_empty() && id_error.is_none() && version.is_some();
+            let id = draft.id.trim().to_string();
+            let (start_icon, start_text, start) = match (&draft.archive, version) {
+                (Some(archive), _) => (
+                    icon::PACKAGE,
+                    "Unpack",
+                    Some(Action::UnpackInstall {
+                        id,
+                        archive: archive.clone(),
+                    }),
+                ),
+                (None, version) => (
+                    icon::DOWNLOAD_SIMPLE,
+                    "Download",
+                    version.map(|version| Action::DownloadInstall { id, version }),
+                ),
+            };
+            let can_start =
+                !running && !draft.id.trim().is_empty() && id_error.is_none() && start.is_some();
             if ui
                 .add_enabled(
-                    can_download,
-                    egui::Button::new(icon_text(icon::DOWNLOAD_SIMPLE, "Download")),
+                    can_start,
+                    egui::Button::new(icon_text(start_icon, start_text)),
                 )
                 .clicked()
-                && let Some(version) = version
+                && let Some(start) = start
             {
                 draft.started = true;
-                actions.push(Action::DownloadInstall {
-                    id: draft.id.trim().to_string(),
-                    version,
-                });
+                actions.push(start);
             }
             let cancelling = task.is_some_and(InstallTask::is_cancelled);
             if ui
@@ -991,6 +1080,15 @@ fn add_install_inputs(
             draft.auto_id = draft.id.is_empty();
         }
         ui.end_row();
+        if let Some(archive) = &draft.archive {
+            detail_key(ui, "Archive");
+            let full = archive.display().to_string();
+            let shown = elide_start(ui, &full, ui.available_width());
+            ui.add(egui::Label::new(shown).truncate())
+                .on_hover_text(full);
+            ui.end_row();
+            return;
+        }
         detail_key(ui, "Version");
         ui.horizontal(|ui| match &state.versions {
             Fetch::Loading(_) => {

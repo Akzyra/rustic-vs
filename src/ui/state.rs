@@ -11,7 +11,8 @@ use crate::vs::moddb::{
     game_versions, install_information, mod_details, search_mods, tags,
 };
 use crate::vs::{
-    DownloadStage, PARTIAL_SUFFIX, Progress, cache_dir, clear_cache, download_vs, unpack_vs,
+    DownloadStage, PARTIAL_SUFFIX, Progress, archive_version, cache_dir, clear_cache, download_vs,
+    unpack_vs,
 };
 use egui_dock::DockState;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -320,6 +321,11 @@ pub enum Action {
         id: String,
         version: String,
     },
+    /// unpack a local installer or game archive, the file is kept
+    UnpackInstall {
+        id: String,
+        archive: PathBuf,
+    },
     CancelInstall,
     /// create the instance folder with its config and `Mods`, then select it
     CreateInstance {
@@ -513,6 +519,7 @@ impl AppState {
             Action::SelectInstall(id) => self.selected_install = Some(id),
             Action::Launch(id) => self.launch(&id),
             Action::DownloadInstall { id, version } => self.download_install(id, version),
+            Action::UnpackInstall { id, archive } => self.unpack_install(id, archive),
             Action::CancelInstall => self.cancel_install(),
             Action::CreateInstance { name, install_id } => {
                 if let Some(id) = self.create_instance(name, install_id) {
@@ -811,26 +818,52 @@ impl AppState {
             Fetch::Loaded(downloads) => downloads.get_info(true, &version, crate::PLATFORM),
             _ => None,
         };
-        let install = Install::create(&self.cwd, id, Some(version));
+        self.spawn_install(
+            id,
+            Some(version),
+            InstallStage::Downloading,
+            move |cancel, tx| {
+                let info = info.ok_or("version not available for this platform")?;
+                Ok(download_vs(&info, cancel, |stage, progress| {
+                    let stage = match stage {
+                        DownloadStage::Verifying => InstallStage::Verifying,
+                        DownloadStage::Downloading => InstallStage::Downloading,
+                    };
+                    tx.send_replace((stage, progress));
+                })?)
+            },
+        );
+    }
+
+    fn unpack_install(&mut self, id: String, archive: PathBuf) {
+        let version = archive_version(&archive).map(String::from);
+        self.spawn_install(id, version, InstallStage::Unpacking, |_, _| Ok(archive));
+    }
+
+    /// Unpacks the archive `obtain` returns into a new install folder, removed again on failure.
+    fn spawn_install(
+        &mut self,
+        id: String,
+        version: Option<String>,
+        first_stage: InstallStage,
+        obtain: impl FnOnce(
+            &AtomicBool,
+            &watch::Sender<(InstallStage, Progress)>,
+        ) -> Result<PathBuf, Box<dyn Error>>
+        + Send
+        + 'static,
+    ) {
+        let install = Install::create(&self.cwd, id, version);
         let cancel = Arc::new(AtomicBool::new(false));
         let task_cancel = Arc::clone(&cancel);
-        let (tx, rx) = watch::channel((InstallStage::Downloading, Progress::default()));
+        let (tx, rx) = watch::channel((first_stage, Progress::default()));
         let path = install.path.clone();
         let result = Fetch::spawn_blocking("install", move || -> Result<(), Box<dyn Error>> {
             // only an install folder created by this task is removed on failure
             if path.exists() {
                 return Err(format!("install folder {} already exists", path.display()).into());
             }
-            let info = info.ok_or("version not available for this platform")?;
-            let installed = download_vs(&info, &task_cancel, |stage, progress| {
-                let stage = match stage {
-                    DownloadStage::Verifying => InstallStage::Verifying,
-                    DownloadStage::Downloading => InstallStage::Downloading,
-                };
-                tx.send_replace((stage, progress));
-            })
-            .map_err(Box::<dyn Error>::from)
-            .and_then(|archive| {
+            let installed = obtain(&task_cancel, &tx).and_then(|archive| {
                 unpack_vs(&archive, &path, &task_cancel, |progress| {
                     tx.send_replace((InstallStage::Unpacking, progress));
                 })
