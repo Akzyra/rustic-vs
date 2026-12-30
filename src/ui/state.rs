@@ -77,6 +77,8 @@ pub struct UiSettings {
     pub window_size: Option<[f32; 2]>,
     #[serde(deserialize_with = "or_default")]
     pub window_maximized: bool,
+    #[serde(deserialize_with = "or_default")]
+    pub zoom: Option<f32>,
 }
 
 /// Tabs added after the layout was saved are appended to its first area.
@@ -99,6 +101,7 @@ impl Default for UiSettings {
             layout: default_layout(),
             window_size: None,
             window_maximized: false,
+            zoom: None,
         }
     }
 }
@@ -1089,7 +1092,8 @@ mod tests {
             theme: "Purple",
             active_instance: "keep-me",
             log_level: "Debug",
-            ui: { layout: { surfaces: "nope" }, window_size: [900, 600], window_maximized: true },
+            ui: { layout: { surfaces: "nope" }, window_size: [900, 600], window_maximized: true,
+                zoom: "big" },
         }"#;
         let settings: Settings<UiSettings> = json5::from_str(json)?;
         assert_eq!(settings.theme, Theme::default());
@@ -1097,6 +1101,7 @@ mod tests {
         assert_eq!(settings.log_level, LevelFilter::Debug);
         assert_eq!(settings.ui.window_size, Some([900.0, 600.0]));
         assert!(settings.ui.window_maximized);
+        assert_eq!(settings.ui.zoom, None);
         assert_eq!(settings.ui.layout.iter_all_tabs().count(), TABS.len());
         Ok(())
     }

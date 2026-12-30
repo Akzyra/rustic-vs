@@ -36,6 +36,7 @@ const WINDOW_TITLE: &str = "Rustic VS";
 const APP_ICON_PNG: &[u8] = include_bytes!("../../assets/temp.png");
 const WINDOW_SIZE: [f32; 2] = [750.0, 500.0];
 const WINDOW_MIN_SIZE: [f32; 2] = [750.0, 500.0];
+const DEFAULT_ZOOM: f32 = 1.0;
 /// tab properties
 const TAB_BAR_TOP_PADDING: i8 = 4;
 const TAB_EXTRA_HEIGHT: f32 = 6.0;
@@ -49,6 +50,7 @@ const MODDB_MIN_SIZE: egui::Vec2 = egui::vec2(510.0, 300.0);
 const INSTALL_COLUMN_WIDTH: f32 = 130.0;
 const AUTHORS_COLUMN_WIDTH: f32 = 120.0;
 const TABLE_MIN_SCROLL_HEIGHT: f32 = 0.0;
+const PERCENT: f32 = 100.0;
 const EMPTY_CELL: &str = "\u{2014}";
 const PICK_VERSION_HINT: &str = "click to change version";
 /// toolbar properties
@@ -103,6 +105,15 @@ pub fn run(cwd: &Path) -> eframe::Result {
             cc.egui_ctx
                 .options_mut(|options| options.reduce_texture_memory = true);
             theme::apply(&cc.egui_ctx, &state.settings.theme);
+            // a hand-edited zero or negative zoom would hide the UI
+            if let Some(zoom) = state
+                .settings
+                .ui
+                .zoom
+                .filter(|zoom| zoom.is_finite() && *zoom > 0.0)
+            {
+                cc.egui_ctx.set_zoom_factor(zoom);
+            }
             state.apply(Action::LoadNews);
             state.apply(Action::LoadVersions);
             Ok(Box::new(RusticApp {
@@ -115,7 +126,7 @@ pub fn run(cwd: &Path) -> eframe::Result {
                 mods_filter: String::new(),
                 moddb_tab: ModDbTab::default(),
                 release_picker: None,
-                window_min_size: WINDOW_MIN_SIZE.into(),
+                window_min_size: (WINDOW_MIN_SIZE.into(), DEFAULT_ZOOM),
             }))
         }),
     )
@@ -181,8 +192,8 @@ struct RusticApp {
     moddb_tab: ModDbTab,
     /// release modal opened from the ModDB or the Mods tab
     release_picker: Option<ReleasePicker>,
-    /// last minimum window size sent, it follows the layout
-    window_min_size: egui::Vec2,
+    /// last minimum window size sent and the zoom it was sent at, it follows the layout
+    window_min_size: (egui::Vec2, f32),
 }
 
 impl RusticApp {
@@ -271,8 +282,10 @@ impl eframe::App for RusticApp {
                 let min_size = (min_node_size(tree, NodeIndex::root()) + chrome)
                     .max(WINDOW_MIN_SIZE.into())
                     .ceil();
-                if min_size != self.window_min_size {
-                    self.window_min_size = min_size;
+                // in points, which change size with the zoom
+                let sent = (min_size, ui.ctx().zoom_factor());
+                if sent != self.window_min_size {
+                    self.window_min_size = sent;
                     ui.ctx()
                         .send_viewport_cmd(egui::ViewportCommand::MinInnerSize(min_size));
                 }
@@ -314,8 +327,12 @@ impl eframe::App for RusticApp {
             let maximized = viewport.maximized == Some(true);
             let ui_settings = &mut self.state.settings.ui;
             ui_settings.window_maximized = maximized;
+            // saved with the window size, on exit or a settings change
+            let zoom = ui.ctx().zoom_factor();
+            ui_settings.zoom = Some(zoom);
+            // the rect is in zoomed points, the startup size is unzoomed
             if !maximized && let Some(rect) = viewport.inner_rect {
-                ui_settings.window_size = Some(rect.size().into());
+                ui_settings.window_size = Some((rect.size() * zoom).into());
             }
         }
     }
@@ -615,6 +632,19 @@ fn status_bar(ui: &mut Ui, state: &AppState, actions: &mut Vec<Action>) {
             },
         };
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            // eframe zooms with Ctrl + / Ctrl - / Ctrl 0
+            let zoom = ui.ctx().zoom_factor();
+            let percent = (zoom * PERCENT).round();
+            let label = egui::Label::new(icon_text(icon::MAGNIFYING_GLASS, &format!("{percent}%")))
+                .sense(egui::Sense::click());
+            if ui
+                .add(label)
+                .on_hover_text("zoom, Ctrl + / Ctrl - to change, click to reset")
+                .clicked()
+            {
+                ui.ctx().set_zoom_factor(DEFAULT_ZOOM);
+            }
+            ui.separator();
             let ram = memory_stats::memory_stats().map_or(EMPTY_CELL.to_string(), |stats| {
                 format_size(stats.physical_mem as u64)
             });
