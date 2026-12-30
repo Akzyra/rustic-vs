@@ -43,12 +43,18 @@ pub enum DownloadPlatform {
     WindowsUpdate,
     #[serde(rename = "linuxserver", alias = "server")]
     LinuxServer,
+    #[serde(rename = "linuxserverarm")]
+    LinuxServerArm,
     #[serde(rename = "windowsserver")]
     WindowsServer,
     #[serde(rename = "mac-x64")]
     MacX64,
+    #[serde(rename = "mac-x64dmg")]
+    MacX64Dmg,
     #[serde(rename = "mac-arm64")]
     MacArm64,
+    #[serde(rename = "mac-arm64dmg")]
+    MacArm64Dmg,
 }
 #[derive(Debug, Clone, Default)]
 pub struct Downloads {
