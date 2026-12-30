@@ -200,7 +200,29 @@ impl ModDetails {
     }
 }
 
+impl ModDetails {
+    /// A release has this modinfo id, compared like the game does, ignoring case.
+    pub fn has_mod_id(&self, mod_id: &str) -> bool {
+        self.releases.iter().any(|release| {
+            release
+                .mod_id
+                .as_deref()
+                .is_some_and(|id| id.eq_ignore_ascii_case(mod_id))
+        })
+    }
+}
+
 impl Release {
+    /// Is mod version `version`, by semver if both parse, `1.2` is `1.2.0`.
+    pub fn is_version(&self, version: &str) -> bool {
+        self.version
+            .as_deref()
+            .is_some_and(|own| match (mod_version(own), mod_version(version)) {
+                (Some(own), Some(other)) => own == other,
+                _ => own.trim() == version.trim(),
+            })
+    }
+
     /// Lists `game_version` as compatible.
     pub fn supports(&self, game_version: &str) -> bool {
         self.game_versions
@@ -666,6 +688,12 @@ mod tests {
         assert_eq!(suggested(Some("1.0.0")), Some(2));
         assert_eq!(suggested(None), Some(2));
         assert!(details.releases[1].supports("1.21.6"));
+        assert!(details.has_mod_id("CarryOn"));
+        assert!(!details.has_mod_id("other"));
+        assert!(details.releases[0].is_version("v2.0"));
+        assert!(!details.releases[0].is_version("2.0.1"));
+        // without a version it is never installed
+        assert!(!details.releases[1].is_version(""));
         Ok(())
     }
 

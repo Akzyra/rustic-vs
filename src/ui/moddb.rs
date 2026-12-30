@@ -55,6 +55,8 @@ const VERSIONS_COMBO_ID: &str = "moddb_versions";
 const COMPACT_FROM: u64 = 10_000;
 const THOUSAND: f64 = 1_000.0;
 const MILLION: u64 = 1_000_000;
+const DIGIT_GROUP: usize = 3;
+const THOUSANDS_SEPARATOR: &str = ",";
 const FULL_UV: Rect = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
 
 const SIDES: &[(Option<ModSide>, &str)] = &[
@@ -694,6 +696,15 @@ pub fn release_modal(
     let release = details
         .zip(picker.selected)
         .and_then(|(details, index)| details.releases.get(index));
+    // version of the copy in the instance, by any modinfo id of the releases
+    let installed = details.and_then(|details| {
+        target.instance.mods.iter().find_map(|m| {
+            let info = m.info.as_ref().ok()?;
+            details
+                .has_mod_id(info.mod_id.as_deref()?)
+                .then_some(info.version.as_deref())?
+        })
+    });
     let mut download = false;
     let mut cancel = false;
     let modal = egui::Modal::new(Id::unique("moddb_releases")).show(ui.ctx(), |ui| {
@@ -724,7 +735,13 @@ pub fn release_modal(
                 ui.weak("no releases");
             }
             Some(Fetch::Loaded(details)) => {
-                download = release_table(ui, details, target.game_version, &mut picker.selected);
+                download = release_table(
+                    ui,
+                    details,
+                    target.game_version,
+                    installed,
+                    &mut picker.selected,
+                );
             }
         }
         ui.separator();
@@ -756,10 +773,12 @@ pub fn release_modal(
 }
 
 /// Release rows, a click selects, a double click selects and returns true.
+/// The `installed` version is marked.
 fn release_table(
     ui: &mut Ui,
     details: &ModDetails,
     game_version: Option<&str>,
+    installed: Option<&str>,
     selected: &mut Option<usize>,
 ) -> bool {
     let row_height = ui.spacing().interact_size.y;
@@ -773,15 +792,21 @@ fn release_table(
         .cell_layout(Layout::left_to_right(Align::Center))
         .column(Column::auto().resizable(false))
         .column(Column::remainder().clip(true))
-        .columns(Column::auto().resizable(false), 2)
+        .column(Column::auto().resizable(false))
+        .column(Column::exact(80.0))
         .header(row_height, |mut header| {
-            ["Version", "Game versions", "Released", "Downloads"]
+            ["Version", "Game versions", "Released"]
                 .into_iter()
                 .for_each(|title| {
                     header.col(|ui| {
                         ui.strong(title);
                     });
                 });
+            header.col(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.strong("Downloads");
+                });
+            });
         })
         .body(|mut body| {
             details
@@ -791,8 +816,9 @@ fn release_table(
                 .for_each(|(index, release)| {
                     body.row(row_height, |mut row| {
                         row.set_selected(*selected == Some(index));
-                        let listed = game_version.is_none_or(|gv| release.supports(gv));
-                        let cell = |text: String| match listed {
+                        let text_color_gv = |text: String| match game_version
+                            .is_none_or(|gv| release.supports(gv))
+                        {
                             true => RichText::new(text),
                             false => RichText::new(text).weak(),
                         };
@@ -808,18 +834,26 @@ fn release_table(
                             .map(|date| date.format(RELEASE_DATE_FORMAT).to_string())
                             .unwrap_or_default();
                         row.col(|ui| {
-                            ui.label(cell(version.to_string()))
-                                .on_hover_text(&release.file_name);
+                            match installed.is_some_and(|installed| release.is_version(installed)) {
+                                true => ui
+                                    .strong(format!("{version} {}", icon::CHECK))
+                                    .on_hover_text(format!("installed\n{}", release.file_name)),
+                                false => ui
+                                    .label(text_color_gv(version.to_string()))
+                                    .on_hover_text(&release.file_name),
+                            };
                         });
                         row.col(|ui| {
-                            ui.label(cell(games))
+                            ui.label(text_color_gv(games))
                                 .on_hover_text(release.game_versions.join(", "));
                         });
                         row.col(|ui| {
-                            ui.label(cell(created));
+                            ui.label(text_color_gv(created));
                         });
                         row.col(|ui| {
-                            ui.label(cell(compact_count(release.downloads)));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.label(text_color_gv(grouped_count(release.downloads)));
+                            });
                         });
                         let response = row.response();
                         if response.clicked() || response.double_clicked() {
@@ -866,6 +900,20 @@ fn summary(ui: &mut Ui, text: &str) {
 fn stat(ui: &mut Ui, glyph: &str, count: u64, hover: &str) {
     ui.label(format!("{} {glyph}", compact_count(count)))
         .on_hover_text(format!("{count} {hover}"));
+}
+
+/// `1,863,042`, digits in groups of three.
+fn grouped_count(count: u64) -> String {
+    let digits = count.to_string();
+    let first = digits.len() % DIGIT_GROUP;
+    let groups = (first..digits.len())
+        .step_by(DIGIT_GROUP)
+        .map(|start| &digits[start..start + DIGIT_GROUP]);
+    std::iter::once(&digits[..first])
+        .filter(|head| !head.is_empty())
+        .chain(groups)
+        .collect::<Vec<_>>()
+        .join(THOUSANDS_SEPARATOR)
 }
 
 /// `1863`, `12.3k`, `1.2M`.
@@ -978,6 +1026,15 @@ mod tests {
         filter.clear();
         assert!(!filter.is_filtering());
         assert_eq!((filter.order, filter.ascending), (ModOrder::Name, true));
+    }
+
+    #[test]
+    fn counts_are_grouped() {
+        assert_eq!(grouped_count(0), "0");
+        assert_eq!(grouped_count(999), "999");
+        assert_eq!(grouped_count(1_000), "1,000");
+        assert_eq!(grouped_count(1_863_042), "1,863,042");
+        assert_eq!(grouped_count(12_345), "12,345");
     }
 
     #[test]
